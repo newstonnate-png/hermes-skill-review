@@ -12,10 +12,10 @@ description: >
   lists each profile's SOUL.md, PROJECT.md, AGENTS.md, MEMORY.md, USER.md and
   skill files and, on Save, writes the edited file directly, after Hermes's
   own size, frontmatter and content checks; Library needs Linux or macOS.
-  Selecting text in a diff block or the Library editor sends a change request
-  or note to the agent through its chat composer, and keeps each sent block in
-  requests.json under <HERMES_HOME>/plugin-data/skill-review.
-  No network calls, no telemetry, no credentials, no tools or hooks.
+  Selecting text in a diff block or the Library editor collects a note in the
+  Notes panel; one Apply rewrites the staged draft from the notes with a
+  one-shot model completion and saves it as a proposal. No telemetry, no
+  credentials, no tools or hooks.
 author: hosakb
 license: MIT
 homepage: https://github.com/hosakb/hermes-skill-review

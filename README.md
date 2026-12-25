@@ -14,7 +14,7 @@ With `skills.write_approval` or `memory.write_approval` on, Hermes does not writ
 - Changed lines get word-level highlights.
 - Unchanged lines fold to 3 lines of context. Expand rows show 10 more lines above or below, or the whole gap.
 - You can edit a proposed change in place before you accept it. Hermes's own size limits and content scan run on the edited text.
-- Selecting text in a block or in the Library editor opens a small action bar at the selection with Request change and Annotate change. Send hands the selected text to the agent as one chat message, carrying every quote you attached. See [Request a change from a selection](#request-a-change-from-a-selection).
+- Selecting text in a block or in the Library editor shows one action at the selection, Annotate. Notes collect in the Notes panel on the review page, and one Apply rewrites the staged draft from them. See [Annotate a selection](#annotate-a-selection).
 - For a memory replace or patch, Remove entirely deletes the existing entry and drops the proposal, so neither version is kept.
 - Filters show skills, memory or all. You can limit the list to some profiles and sort it by newest, oldest, name or number of changes.
 - A Review button in the status bar shows the pending count. Click it to open the page. Right-click it to pick the notification mode.
@@ -34,17 +34,16 @@ Two buttons under the page title, Pending N and Library, switch what the page sh
 - Save runs the checks Hermes runs on its own writes and refuses with Hermes's reason if one fails. Your text stays in the editor. For `MEMORY.md` and `USER.md` that is `memory.memory_enabled` or `memory.user_profile_enabled`, the profile's `memory.memory_char_limit` or `memory.user_char_limit`, and the memory threat scan on new or changed entries. For skill files it is the 100,000-character limit, for `SKILL.md` a valid frontmatter with `name` and `description` and a description of at most 60 characters, and the Skills Guard scan when `skills.guard_agent_created` is on. Identity files can be at most 200,000 characters.
 - Pending changes to a file you saved are checked again, and the review list marks the ones that no longer apply as stale.
 
-### Request a change from a selection
+### Annotate a selection
 
-Selecting text in a Pending diff block or in the Library editor opens a small action bar at the selection with two actions: Request change and Annotate change. Request change asks the agent to change the text you quoted; Annotate change sends a note about it without asking for a change.
+Selecting text in a Pending diff block or in the Library editor opens a one-button bar at the selection: Annotate. It adds a note card to the Notes panel docked on the right of the review page, shown as a bottom sheet below 560px. While the review page is open the shared Action Bar stays hidden, so only this one selection bar appears.
 
-- Choosing either action opens a floating composer anchored to the selection. It shows the file name and the line range of the quote, a preview of the quoted text (the first 3 lines, then `+N more lines`), a text box for the instruction or note, an optional summary, and Cancel and Send.
-- Selecting more text while the composer is open adds it to the same composer as another attached quote, shown in a strip. Send goes out as one block for the agent, carrying every quote, the instruction or note and the summary.
-- The block is handed to the agent as a chat message. When a chat is open, it goes into the active chat's composer and is submitted. When no chat surface can take it, the text is placed in the composer draft and you are told to send it.
-- The backend also stores each sent block in a requests file, and the review page lists it in a request list until you dismiss it. The routes are `GET` and `POST /requests` and `DELETE /requests/{id}`; nothing is sent to the agent from that list. A request is stored even when the handoff to a chat failed, then with the reason.
-- A selection must stay inside one file, and a selection that is only whitespace is ignored. A block takes at most 40 quotes and at most 32,000 characters of instruction or note; one quote is at most 8,000 characters.
-- In Library, Send is refused while the file has unsaved edits, and the reason tells you to save first. Escape cancels the composer. Ctrl+Enter, or Cmd+Enter on macOS, sends.
-- Closing the composer or dismissing a request leaves the file untouched. Neither action edits or saves anything by itself.
+- A note card shows the line range when the file text is known, a short preview of the quoted text and a text box for the instruction: what should change about that text.
+- Notes queue per file. Select more text to add more cards; drafts stay with the file while you look at another one and come back.
+- Apply, with the number of notes it will apply, runs one model pass per block over the draft and saves the result through the same edit route as Save as proposal. The new staged diff is what you review and accept.
+- Applied notes move into an Applied group that is cleared when you leave the file.
+- If the model call or the save fails, the notes stay in the panel with the reason. Nothing is sent to chat and no request record is kept.
+- In Library, Apply refuses while the file has unsaved edits; save first.
 
 ## Requirements
 
@@ -102,7 +101,7 @@ The diff marks a block stale when its file changed so that the change no longer 
 
 ## Disclosure
 
-- No network calls. The Desktop half talks only to the Hermes backend it runs against, through `ctx.rest`. The backend makes no outgoing connections. Sending a change request adds no call of its own: the text is submitted through Hermes's own chat composer, and the backend only writes the requests file.
+- The Desktop half talks only to the Hermes backend it runs against, through `ctx.rest`. The backend makes no outgoing connections. Apply asks Hermes for a one-shot model completion (`llm.oneshot`) to rewrite the draft from your notes; nothing is added to a chat.
 - No telemetry and no usage reporting.
 - No credentials. The plugin reads no secrets, tokens or `.env` files.
 - No tools, hooks, shell commands or background processes. The Python `register()` does nothing.
@@ -110,7 +109,7 @@ The diff marks a block stale when its file changed so that the change no longer 
 - Library also reads each profile's `SOUL.md`, `PROJECT.md` and `AGENTS.md` and the supporting files of every skill in the profile's own skills folder. It does not read or write external skill folders.
 - On Save in Library, the plugin writes that one file itself: `SOUL.md`, `PROJECT.md`, `AGENTS.md`, `MEMORY.md`, `USER.md`, a `SKILL.md` or a skill's supporting file in the profile's own skills folder. It writes nothing else, and only after you press Save, apart from Hermes's own bookkeeping for a skill save: Hermes's skill audit ledger (`skills/.curator_ledger.jsonl` and its copies under `.curator_backups/blobs/`) records the change when `skills.ledger` is on, as it does for every skill write. It creates `MEMORY.md` or `USER.md` when you save one that did not exist. To serialise saves across Hermes processes it holds a lock file at `<profile>/pending/.skill-review-library.lock`.
 - It writes pending records: rejecting a block removes it from its record, and an edit or Remove entirely rewrites it.
-- Sending a change request or note writes the requests file at `<HERMES_HOME>/plugin-data/skill-review/requests.json`: one record per sent block, holding the quoted ranges, the instruction or note, the summary and whether the handoff to a chat succeeded. The backend creates that file when the first request is stored and rewrites it when one is stored or dismissed. Dismissing a request removes its record from that file.
+- Applying notes writes through the same routes as Save as proposal or Library Save: a pending record rewrite, or the Library file write. No request log is kept.
 - On Accept, Hermes's own approval code writes the change to the profile's skill or memory files, the same as `/skills approve` or `/memory approve`.
 - Editing a skill change, and saving a skill file in Library, runs Hermes's content scan on a copy of the file in a temporary folder, which is deleted right after.
 - The backend keeps an in-memory cache of up to 512 diff results. Nothing is cached on disk.

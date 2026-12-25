@@ -1501,7 +1501,9 @@ export function FileDetailView({ file, data, loading, error, prior, busy, confir
         'data-review-profile': shownFile?.profile ?? file?.profile ?? '',
         'data-review-subsystem': shownFile?.subsystem ?? file?.subsystem ?? '',
         'data-review-key': shownFile?.key ?? file?.key ?? '',
-        style: STYLES.detailScroll,
+        // The Desktop shell sets user-select: none on body; text in a review surface is selectable.
+        'data-selectable-text': 'true',
+        style: { ...STYLES.detailScroll, userSelect: 'text', WebkitUserSelect: 'text' },
         children: body
       }),
       jsx(ConfirmDialog, {
@@ -1984,113 +1986,6 @@ function useFiles() {
   })
 }
 
-export const requestsKey = profile => [ID, 'requests', profile]
-
-function useRequests() {
-  const profile = useValue(host.state.profile)
-
-  return useQuery({
-    queryFn: () => CTX.rest('/requests'),
-    queryKey: requestsKey(profile),
-    refetchInterval: POLL_MS,
-    refetchIntervalInBackground: true
-  })
-}
-
-/** One sent change request as the list shows it: the file and line span, the kind, the text. */
-export function RequestRow({ request, onDismiss, t }) {
-  const span = lineSpan(request?.ranges ?? [])
-  const where = request?.file
-    ? span
-      ? span.start === span.end
-        ? `${request.file}:${span.start}`
-        : `${request.file}:${span.start}-${span.end}`
-      : request.file
-    : ''
-  const text = String(request?.text ?? '').trim()
-  const shown = text.length > 160 ? `${text.slice(0, 157)}…` : text
-
-  return jsxs('div', {
-    'data-request': request?.id ?? '',
-    style: REQUEST_LIST_STYLES.row,
-    children: [
-      jsxs('div', {
-        style: STYLES.listMeta,
-        children: [
-          jsx(Badge, { size: 'xs', variant: 'muted', children: t(request?.kind === 'annotate' ? 'reqKindAnnotate' : 'reqKindChange') }),
-          jsx('span', { style: REQUEST_LIST_STYLES.file, children: where }),
-          request?.profile
-            ? jsx(Badge, { size: 'xs', variant: 'outline', children: request.profile })
-            : null,
-          request?.sent === false
-            ? jsx(Badge, { size: 'xs', variant: 'warn', children: t('reqNotSent') })
-            : null
-        ]
-      }),
-      shown ? jsx('div', { style: REQUEST_LIST_STYLES.text, children: shown }) : null,
-      request?.sent === false && request?.sent_error
-        ? jsx('div', { style: STYLES.muted, children: request.sent_error })
-        : null,
-      jsxs('div', {
-        style: STYLES.actions,
-        children: jsx(Button, {
-          'aria-label': t('reqDismiss'),
-          onClick: () => onDismiss?.(request),
-          size: 'xs',
-          style: STYLES.button,
-          type: 'button',
-          variant: 'ghost',
-          children: t('reqDismiss')
-        })
-      })
-    ]
-  })
-}
-
-export const REQUEST_LIST_STYLES = {
-  section: { borderTop: '1px solid var(--ui-stroke-secondary)', display: 'flex', flexDirection: 'column', minWidth: 0 },
-  head: { alignItems: 'center', color: 'var(--ui-text-tertiary)', display: 'flex', fontSize: '0.7rem', fontWeight: 600, gap: '0.35rem', padding: `0.45rem ${PAD} 0` },
-  row: {
-    borderBottom: '1px solid var(--ui-stroke-tertiary)',
-    display: 'flex',
-    flexDirection: 'column',
-    gap: '0.2rem',
-    minWidth: 0,
-    padding: `0.45rem ${PAD}`
-  },
-  file: { fontFamily: mono, fontSize: '0.72rem', minWidth: 0, overflowWrap: 'anywhere' },
-  text: { color: 'var(--ui-text-secondary)', fontSize: '0.75rem', minWidth: 0, overflowWrap: 'anywhere' }
-}
-
-/** The requests waiting to be sent, or that no chat took yet: the selection bar files one here. */
-export function RequestList({ requests = [], onDismiss, t }) {
-  if (!requests.length) {
-    return null
-  }
-
-  return jsxs('div', {
-    'data-requests': requests.length,
-    style: REQUEST_LIST_STYLES.section,
-    children: [
-      jsx('div', { style: REQUEST_LIST_STYLES.head, children: t('reqSection', requests.length) }),
-      ...requests.map(request => jsx(RequestRow, { onDismiss, request, t }, request.id))
-    ]
-  })
-}
-
-export async function dismissRequest({ request, queryClient, rest, t }) {
-  try {
-    await rest(`/requests/${encodeURIComponent(request.id)}`, { method: 'DELETE' })
-    queryClient?.invalidateQueries?.({ queryKey: [ID, 'requests'] })
-
-    return true
-  } catch (error) {
-    host.notifyError?.(error, t('reqDismissError'))
-
-    return false
-  }
-}
-
 /** Files the list shows: the profile selection, then the kind filter, then the sort order. Both
  *  panes use it (the detail needs the shown order to pick the next file). */
 function useVisibleFiles() {
@@ -2122,7 +2017,6 @@ export function FilesListPane() {
   const v = useVisibleFiles()
   const selection = useValue($selection)
   const queryClient = useQueryClient()
-  const requests = useRequests()
   useValue($opened)
   // Gates are not part of /files; /pending (the status chip's query) still reports them.
   const gateOn = (usePending().data?.profiles ?? []).some(p => Object.values(p.gates ?? {}).some(Boolean))
@@ -2181,12 +2075,6 @@ export function FilesListPane() {
       jsx('div', {
         style: STYLES.listScroll,
         children: [
-          jsx(RequestList, {
-            onDismiss: request =>
-              dismissRequest({ queryClient, request, rest: (path, opts) => CTX.rest(path, opts), t }),
-            requests: requests.data?.items ?? [],
-            t
-          }),
           body
         ]
       })
@@ -3509,6 +3397,7 @@ export const PAGE_STYLES = {
 /** The page as a pure view, so tests can read its structure. */
 export function ReviewPageView({ mode, onMode, t, total, unsaved = '' }) {
   return jsxs('div', {
+    'data-review-root': true,
     style: PAGE_STYLES.root,
     children: [
       jsxs('header', {
@@ -3535,8 +3424,20 @@ export function notePageMount() {
   pageMounts += 1
   markSeen()
 
+  // While the review page is on screen its body marker hides the shared Action Bar (same slot as
+  // the annotation bar), so only one selection bar can ever show.
+  const body = typeof document !== 'undefined' ? document.body : null
+
+  if (body && pageMounts === 1) {
+    body.setAttribute(NOTE_PAGE_ATTR, '')
+  }
+
   return () => {
     pageMounts = Math.max(0, pageMounts - 1)
+
+    if (body && pageMounts === 0) {
+      body.removeAttribute(NOTE_PAGE_ATTR)
+    }
   }
 }
 
@@ -4462,28 +4363,29 @@ const en = {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Selection-driven change requests. Select text in a Pending diff block or in the Library editor
-// and a small bar appears at the selection with Request change and Annotate change. Either one
-// opens a floating composer holding the quoted text; every further selection joins it as another
-// attached quote, and Send emits ONE consolidated block for the agent. One record per send is also
-// stored by the backend (GET/POST /requests, DELETE /requests/{id}).
-// The bar and the composer are this plugin's own elements on <body>, placed in viewport
-// coordinates, the way a disk plugin reaches the page without an app portal. The bar, the composer
-// and the change-request helpers stay free of app selectors: they read only the surfaces this
+// Selection-driven annotations. Select text in a pending diff block or in the Library editor and
+// a one-button bar appears at the selection: Annotate. It adds a note card to the Notes panel
+// docked on the review page (right rail; a bottom sheet under 560px). Notes are instructions and
+// they queue per file; drafts survive switching files. Apply runs one one-shot model pass per
+// block on that file's draft and saves the result as a staged proposal through the edit route
+// (apply: false), so the new staged diff is what the user reviews and accepts. Applied notes move
+// into an Applied group that is cleared when the user leaves the file. Nothing goes to chat and no
+// request record is written.
+// The bar and the panel are this plugin's own elements on <body>, placed in viewport coordinates,
+// the way a disk plugin reaches the page without an app portal. They read only the surfaces this
 // plugin renders ([data-review-file], [data-review-editor]).
 // ---------------------------------------------------------------------------------------------
 
-export const REQUEST_KINDS = ['change', 'annotate']
+export const NOTE_PAGE_ATTR = 'data-skill-review-page'
 
-const REQUEST_FILE_ATTR = 'data-review-file'
-const REQUEST_EDITOR_ATTR = 'data-review-editor'
-const REQUEST_UI_ATTR = 'data-review-request'
-const REQUEST_STYLE_ID = 'skill-review-request-style'
-const REQUEST_TEXT_MAX = 32000
-const REQUEST_QUOTE_MAX = 8000
-const REQUEST_RANGES_MAX = 40
-const REQUEST_PREVIEW_LINES = 3
-const REQUEST_BAR_Z = 2147483000
+const NOTE_FILE_ATTR = 'data-review-file'
+const NOTE_EDITOR_ATTR = 'data-review-editor'
+const NOTE_UI_ATTR = 'data-sr-note'
+const NOTE_STYLE_ID = 'skill-review-notes-style'
+export const NOTE_QUOTE_MAX = 8000
+export const NOTE_QUOTE_PREVIEW_LINES = 4
+const NOTE_BAR_Z = 2147483000
+const NOTE_ONESHOT_TIMEOUT_MS = 120000
 
 /** Where the user's selection sits inside the file text. Returns 1-based inclusive line numbers for
  *  the match of `selected` in `text`, or null when the selection is empty or absent from the file.
@@ -4531,8 +4433,8 @@ export function quoteRange(text, selected) {
   return { start, end }
 }
 
-/** The quote as the composer shows it: at most `maxLines` lines, then a '+N more lines' line. */
-export function quotePreview(text, maxLines = REQUEST_PREVIEW_LINES) {
+/** The quote as the panel shows it: at most `maxLines` lines, then a '+N more lines' line. */
+export function quotePreview(text, maxLines = NOTE_QUOTE_PREVIEW_LINES) {
   const raw = typeof text === 'string' ? text.replace(/\r\n/g, '\n') : ''
 
   if (!raw.trim()) {
@@ -4540,7 +4442,7 @@ export function quotePreview(text, maxLines = REQUEST_PREVIEW_LINES) {
   }
 
   const all = raw.split('\n')
-  const keep = Math.max(1, Number.isFinite(maxLines) ? Math.floor(maxLines) : REQUEST_PREVIEW_LINES)
+  const keep = Math.max(1, Number.isFinite(maxLines) ? Math.floor(maxLines) : NOTE_QUOTE_PREVIEW_LINES)
 
   if (all.length <= keep) {
     return all.join('\n')
@@ -4551,112 +4453,68 @@ export function quotePreview(text, maxLines = REQUEST_PREVIEW_LINES) {
   return [...all.slice(0, keep), `+${more} more lines`].join('\n')
 }
 
-const sameRange = (a, b) =>
-  Boolean(a && b) && a.start === b.start && a.end === b.end && String(a.text ?? '') === String(b.text ?? '')
+export const clipQuote = text => {
+  const raw = typeof text === 'string' ? text : ''
 
-/** Append a range unless an identical one is already attached. Never mutates `list`. */
-export function addRange(list, range) {
-  const out = Array.isArray(list) ? list.slice() : []
+  return raw.length > NOTE_QUOTE_MAX ? raw.slice(0, NOTE_QUOTE_MAX) : raw
+}
 
-  if (!range || out.some(existing => sameRange(existing, range))) {
-    return out
+export const noteRangeLabel = range => {
+  if (!Number.isInteger(range?.start) || !Number.isInteger(range?.end)) {
+    return 'selection'
   }
 
-  out.push(range)
+  return range.start === range.end ? `line ${range.start}` : `lines ${range.start}-${range.end}`
+}
+
+export function notesKey(surface = {}) {
+  return `${surface.profile || ''}|${surface.subsystem || ''}|${surface.key || ''}`
+}
+
+/** The one-shot request that rewrites a draft so it satisfies the queued notes. `notes` are
+ *  { quote, instruction, start, end }. The model returns the complete file text only. */
+export function applyPrompt({ file, text, notes = [] } = {}) {
+  const list = notes
+    .map((note, index) => {
+      const where = noteRangeLabel(note)
+      const quote = String(note.quote ?? '').trim()
+      const ask = String(note.instruction ?? '').trim()
+      const quoted = quote ? `\n   quoted text:\n${quote.split('\n').map(line => `   | ${line}`).join('\n')}` : ''
+
+      return `${index + 1}. (${where}) ${ask}${quoted}`
+    })
+    .join('\n')
+
+  const instructions = [
+    'You rewrite a draft file so that it satisfies the review notes a user left on it.',
+    'Return the complete updated text of the file and nothing else: no explanation, no markdown fences.',
+    'Change only what the notes ask for. Keep everything else, including whitespace and line breaks, exactly as it is.',
+    'If a note cannot be carried out on this text, leave that part as it is.'
+  ].join(' ')
+
+  const input = [
+    `<draft-file name="${file || 'file'}">\n${String(text ?? '')}\n</draft-file>`,
+    `<notes>\n${list}\n</notes>`,
+    'Return the complete updated file text.'
+  ].join('\n\n')
+
+  return { instructions, input, temperature: 0.2 }
+}
+
+/** The model's answer as file text: fenced code unwrapped, outer blank space dropped. */
+export function cleanRewrite(result) {
+  const raw = typeof result === 'string' ? result : typeof result?.text === 'string' ? result.text : ''
+  let out = raw.trim()
+  const fence = out.match(/^```[a-zA-Z0-9_-]*\n([\s\S]*?)\n```\s*$/)
+
+  if (fence) {
+    out = fence[1]
+  }
 
   return out
 }
 
-/** Smallest single span covering every complete range, or null when none has both ends. A range
- *  with a missing start or end is skipped whole, so a half-pinned quote cannot widen the span. */
-export function lineSpan(ranges) {
-  const list = (Array.isArray(ranges) ? ranges : []).filter(
-    r => Number.isInteger(r?.start) && Number.isInteger(r?.end)
-  )
-
-  if (!list.length) {
-    return null
-  }
-
-  return { start: Math.min(...list.map(r => r.start)), end: Math.max(...list.map(r => r.end)) }
-}
-
-const rangeHeader = range => {
-  if (!Number.isInteger(range?.start) || !Number.isInteger(range?.end)) {
-    return '> selection'
-  }
-
-  return range.start === range.end ? `> ${range.start}` : `> lines ${range.start}-${range.end}`
-}
-
-/** The one consolidated block the agent receives: heading, profile, optional summary, each quoted
- *  range, then the instruction (a change request) or the note (an annotation). */
-export function handoffText({ kind = 'change', file, profile, summary, ranges, text } = {}) {
-  const label = kind === 'annotate' ? 'Note on' : 'Change request for'
-  const lines = [file ? `${label} ${file}` : kind === 'annotate' ? 'Note' : 'Change request']
-
-  if (profile) {
-    lines.push(`Profile: ${profile}`)
-  }
-
-  if (summary && String(summary).trim()) {
-    lines.push(`Summary: ${String(summary).trim()}`)
-  }
-
-  for (const range of Array.isArray(ranges) ? ranges : []) {
-    if (!range || !String(range.text ?? '').trim()) {
-      continue
-    }
-
-    lines.push('', rangeHeader(range))
-
-    for (const line of String(range.text).replace(/\r\n/g, '\n').split('\n')) {
-      lines.push(`> ${line}`)
-    }
-  }
-
-  lines.push('', kind === 'annotate' ? 'Note:' : 'Instruction:')
-
-  const body = String(text ?? '').trim()
-
-  if (body) {
-    lines.push(body)
-  }
-
-  return lines.join('\n')
-}
-
-/** Why a submission may not go out, or null when it may. The Library editor refuses while its file
- *  has unsaved text: the agent works on the file as it is on disk. */
-export function submitBlockReason({ kind, text, ranges, dirty = false, dirtyLabel = '' } = {}) {
-  if (!REQUEST_KINDS.includes(kind)) {
-    return 'Choose Request change or Annotate change first.'
-  }
-
-  if (!Array.isArray(ranges) || !ranges.length) {
-    return 'Select some text first, so the agent knows what this is about.'
-  }
-
-  if (!String(text ?? '').trim()) {
-    return kind === 'annotate' ? 'Add the note for the agent.' : 'Say what the change should be.'
-  }
-
-  if (dirty) {
-    return dirtyLabel
-      ? `Save ${dirtyLabel} first so the agent sees your edits.`
-      : 'Save the file first so the agent sees your edits.'
-  }
-
-  return null
-}
-
-const clipQuote = text => {
-  const raw = typeof text === 'string' ? text : ''
-
-  return raw.length > REQUEST_QUOTE_MAX ? raw.slice(0, REQUEST_QUOTE_MAX) : raw
-}
-
-const requestEl = (doc, tag, attrs = {}, ...children) => {
+const noteEl = (doc, tag, attrs = {}, ...children) => {
   const node = doc.createElement(tag)
 
   for (const [key, value] of Object.entries(attrs)) {
@@ -4680,36 +4538,106 @@ const requestEl = (doc, tag, attrs = {}, ...children) => {
   return node
 }
 
-const REQUEST_STYLE = `
-[data-review-request]{position:fixed;z-index:${REQUEST_BAR_Z};box-sizing:border-box;font:inherit;-webkit-font-smoothing:antialiased}
-[data-review-request="bar"]{display:flex;align-items:center;gap:2px;height:34px;padding:0 4px;max-width:calc(100vw - 16px);border-radius:9999px;border:1px solid var(--ui-stroke-secondary);background:var(--ui-bg-elevated);color:var(--ui-text-secondary);box-shadow:0 8px 28px var(--ui-shadow-color, currentColor);font-size:12.5px;font-weight:500;line-height:1;white-space:nowrap;user-select:none;-webkit-user-select:none}
-[data-review-request] button{border:0;background:transparent;color:inherit;font:inherit;cursor:pointer;border-radius:8px;padding:6px 9px;display:inline-flex;align-items:center;gap:5px}
-[data-review-request] button:hover{background:var(--ui-bg-tertiary);color:var(--ui-text-primary)}
-[data-review-request] button:focus-visible{outline:2px solid var(--ui-accent);outline-offset:1px}
-[data-review-request="composer"]{display:flex;flex-direction:column;gap:.5rem;width:420px;max-width:calc(100vw - 16px);padding:.65rem .7rem;border-radius:12px;border:1px solid var(--ui-stroke-secondary);background:var(--ui-bg-elevated);color:var(--ui-text-primary);box-shadow:0 12px 40px var(--ui-shadow-color, currentColor);font-size:13px;line-height:1.45}
-[data-review-request] .sr-q-head{display:flex;align-items:center;gap:.4rem;flex-wrap:wrap;font-size:.75rem;color:var(--ui-text-tertiary)}
-[data-review-request] .sr-q-file{font-weight:600;color:var(--ui-text-primary);min-width:0;overflow-wrap:anywhere}
-[data-review-request] .sr-q-state{margin-left:auto}
-[data-review-request] .sr-q-quote{white-space:pre-wrap;overflow-wrap:anywhere;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.75rem;line-height:1.5;color:var(--ui-text-secondary);background:var(--ui-editor-surface-background);border:1px solid var(--ui-stroke-tertiary);border-radius:6px;padding:.4rem .5rem;max-height:5.5rem;overflow:auto}
-[data-review-request] .sr-q-ranges{display:flex;flex-direction:column;gap:.2rem}
-[data-review-request] .sr-q-chip{display:flex;align-items:center;gap:.35rem;font-size:.7rem;color:var(--ui-text-secondary);min-width:0}
-[data-review-request] .sr-q-chip span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-[data-review-request] .sr-q-chip button{margin-left:auto;padding:2px 6px;color:var(--ui-text-tertiary)}
-[data-review-request] textarea.sr-q-input{width:100%;box-sizing:border-box;resize:none;min-height:2.6rem;max-height:12rem;padding:.45rem .55rem;border-radius:8px;border:1px solid var(--ui-stroke-secondary);background:transparent;color:var(--ui-text-primary);font:inherit;line-height:1.45;outline:none}
-[data-review-request] textarea.sr-q-input:focus{border-color:var(--ui-accent)}
-[data-review-request] input.sr-q-summary{width:100%;box-sizing:border-box;padding:.35rem .55rem;border-radius:8px;border:1px solid var(--ui-stroke-tertiary);background:transparent;color:var(--ui-text-primary);font:inherit;font-size:.75rem;outline:none}
-[data-review-request] .sr-q-reason{font-size:.75rem;color:var(--ui-red, var(--ui-diff-remove-foreground));overflow-wrap:anywhere}
-[data-review-request] .sr-q-foot{display:flex;align-items:center;gap:.4rem;justify-content:flex-end;flex-wrap:wrap}
-[data-review-request] .sr-q-hint{margin-right:auto;font-size:.7rem;color:var(--ui-text-tertiary)}
-[data-review-request] .sr-q-send{border:1px solid var(--ui-accent);background:var(--ui-accent);color:var(--ui-bg-primary)}
-[data-review-request] .sr-q-send:hover{opacity:.94}
-[data-review-request] .sr-q-send[disabled]{opacity:.5;cursor:default;filter:none}
+const NOTE_STYLE = `
+[${NOTE_PAGE_ATTR}] [data-hermes-action-bar]{display:none !important}
+[data-review-root]{transition:padding-right .16s ease}
+[${NOTE_UI_ATTR}]{position:fixed;z-index:${NOTE_BAR_Z};box-sizing:border-box;font:inherit;-webkit-font-smoothing:antialiased;color:var(--ui-text-primary)}
+[${NOTE_UI_ATTR}] *,[${NOTE_UI_ATTR}] *::before,[${NOTE_UI_ATTR}] *::after{box-sizing:border-box}
+
+/* Selection bar: same pill vocabulary as the app's Action Bar (36px pill, 28px 9999 buttons). */
+[${NOTE_UI_ATTR}="bar"]{display:none;align-items:center;gap:2px;height:36px;padding:0 5px;max-width:calc(100vw - 16px);border-radius:9999px;border:1px solid var(--ui-stroke-secondary);background:color-mix(in srgb,var(--ui-bg-elevated) 96%,transparent);backdrop-filter:blur(0.75rem) saturate(1.08);-webkit-backdrop-filter:blur(0.75rem) saturate(1.08);color:var(--ui-text-secondary);box-shadow:var(--shadow-md);font-size:12.5px;font-weight:500;line-height:1;white-space:nowrap;user-select:none;-webkit-user-select:none;animation:sr-n-pop .12s cubic-bezier(.2,.8,.2,1)}
+@keyframes sr-n-pop{from{opacity:0;transform:translateY(3px) scale(.97)}to{opacity:1;transform:none}}
+[${NOTE_UI_ATTR}="bar"] button{appearance:none;border:0;background:transparent;color:inherit;font:inherit;cursor:pointer;display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 9px;border-radius:9999px;transition:background-color .1s ease,color .1s ease}
+[${NOTE_UI_ATTR}="bar"] button:hover{background:var(--chrome-action-hover,var(--ui-control-hover-background,var(--ui-bg-tertiary)));color:var(--ui-text-primary)}
+[${NOTE_UI_ATTR}="bar"] button:active{background:var(--ui-control-active-background,var(--ui-bg-quaternary))}
+[${NOTE_UI_ATTR}="bar"] button:focus-visible{outline:2px solid var(--ui-accent);outline-offset:1px}
+[${NOTE_UI_ATTR}="bar"] button svg{flex:none;display:block}
+
+/* Panel: the app's floating surface recipe (dialog/menu): elevated fill, hairline, blur, shadow-md. */
+[${NOTE_UI_ATTR}="panel"]{display:none;flex-direction:column;min-width:260px;overflow:hidden;border:1px solid var(--ui-stroke-secondary);border-radius:12px;background:color-mix(in srgb,var(--ui-bg-elevated) 96%,transparent);backdrop-filter:blur(0.75rem) saturate(1.08);-webkit-backdrop-filter:blur(0.75rem) saturate(1.08);box-shadow:var(--shadow-md);color:var(--ui-text-primary);font-size:12px;line-height:1.45;animation:sr-n-in .16s cubic-bezier(.2,.8,.2,1)}
+@keyframes sr-n-in{from{opacity:0;transform:translateY(-4px) scale(.985)}to{opacity:1;transform:none}}
+[${NOTE_UI_ATTR}="panel"][data-moving]{animation:none;box-shadow:var(--shadow-md)}
+[${NOTE_UI_ATTR}="panel"][data-resizing]{animation:none}
+
+/* Header doubles as the drag handle. */
+[${NOTE_UI_ATTR}="panel"] .sr-n-head{display:flex;align-items:center;gap:4px;flex:none;min-height:36px;padding:6px 6px 6px 8px;border-bottom:1px solid var(--ui-stroke-tertiary);cursor:grab;user-select:none;-webkit-user-select:none;touch-action:none}
+[${NOTE_UI_ATTR}="panel"] .sr-n-grip{display:inline-flex;align-items:center;justify-content:center;flex:none;width:14px;color:var(--ui-text-quaternary,var(--ui-text-tertiary));opacity:.75}
+[${NOTE_UI_ATTR}="panel"] .sr-n-title{margin-left:2px}
+[${NOTE_UI_ATTR}="panel"] .sr-n-head:hover{background:color-mix(in srgb,var(--ui-text-primary) 3%,transparent)}
+[${NOTE_UI_ATTR}="panel"] .sr-n-head[data-dragging]{cursor:grabbing}
+[${NOTE_UI_ATTR}="panel"] .sr-n-title{font-size:12px;font-weight:600;letter-spacing:.01em;color:var(--ui-text-primary);white-space:nowrap}
+[${NOTE_UI_ATTR}="panel"] .sr-n-count{display:inline-flex;align-items:center;justify-content:center;min-width:18px;height:16px;padding:0 5px;border-radius:9999px;background:var(--ui-bg-quaternary);color:var(--ui-text-secondary);font-size:10.5px;font-weight:500;font-variant-numeric:tabular-nums;line-height:1}
+[${NOTE_UI_ATTR}="panel"] .sr-n-file{margin-left:auto;padding-left:6px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ui-text-secondary);font-size:11.5px}
+
+/* App button geometry: 2.5px radius, 12px/500 text, 24px icon buttons at 4px radius. */
+[${NOTE_UI_ATTR}="panel"] .sr-n-iconbtn{appearance:none;border:0;background:transparent;color:var(--ui-text-secondary);display:inline-flex;align-items:center;justify-content:center;flex:none;width:24px;height:24px;padding:0;border-radius:4px;cursor:pointer;transition:background-color .1s ease,color .1s ease}
+[${NOTE_UI_ATTR}="panel"] .sr-n-iconbtn:hover{background:var(--chrome-action-hover,var(--ui-bg-tertiary));color:var(--ui-text-primary)}
+[${NOTE_UI_ATTR}="panel"] .sr-n-iconbtn:active{background:var(--ui-bg-quaternary)}
+[${NOTE_UI_ATTR}="panel"] .sr-n-iconbtn:focus-visible{outline:none;color:var(--ui-text-primary);box-shadow:0 0 0 3px color-mix(in srgb,var(--ui-accent) 35%,transparent)}
+
+[${NOTE_UI_ATTR}="panel"] .sr-n-list{display:flex;flex-direction:column;flex:1 1 auto;min-height:0;overflow:auto;padding:2px 0;scrollbar-width:thin;scrollbar-color:var(--ui-stroke-secondary) transparent}
+[${NOTE_UI_ATTR}="panel"] .sr-n-list::-webkit-scrollbar{width:10px}
+[${NOTE_UI_ATTR}="panel"] .sr-n-list::-webkit-scrollbar-thumb{background:var(--ui-stroke-secondary);border:3px solid transparent;border-radius:6px;background-clip:padding-box}
+[${NOTE_UI_ATTR}="panel"] .sr-n-list::-webkit-scrollbar-thumb:hover{background:var(--ui-stroke-primary,var(--ui-stroke-secondary));background-clip:padding-box;border:3px solid transparent}
+
+/* Notes are rows on a hairline, not nested cards. */
+[${NOTE_UI_ATTR}="panel"] .sr-n-card{display:flex;flex-direction:column;gap:8px;padding:12px 12px 14px;border-bottom:1px solid var(--ui-stroke-tertiary);min-width:0;transition:background-color .12s ease}
+[${NOTE_UI_ATTR}="panel"] .sr-n-card:hover{background:color-mix(in srgb,var(--ui-text-primary) 2.5%,transparent)}
+[${NOTE_UI_ATTR}="panel"] .sr-n-card:last-child{border-bottom:0}
+[${NOTE_UI_ATTR}="panel"] .sr-n-meta{display:flex;align-items:center;gap:8px;min-width:0}
+[${NOTE_UI_ATTR}="panel"] .sr-n-num{display:inline-flex;align-items:center;justify-content:center;flex:none;width:18px;height:18px;border-radius:9999px;background:color-mix(in srgb,var(--ui-accent) 16%,transparent);color:var(--ui-accent);font-size:10.5px;font-weight:600;font-variant-numeric:tabular-nums;line-height:1}
+[${NOTE_UI_ATTR}="panel"] .sr-n-range{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ui-text-secondary);font-size:11.5px;font-variant-numeric:tabular-nums}
+[${NOTE_UI_ATTR}="panel"] .sr-n-card .sr-n-remove{margin-left:auto;opacity:.5;transition:opacity .12s ease,background-color .1s ease,color .1s ease}
+[${NOTE_UI_ATTR}="panel"] .sr-n-card:hover .sr-n-remove,[${NOTE_UI_ATTR}="panel"] .sr-n-card:focus-within .sr-n-remove{opacity:1}
+
+[${NOTE_UI_ATTR}="panel"] .sr-n-quote{white-space:pre-wrap;overflow-wrap:anywhere;font-family:var(--ui-font-mono,ui-monospace,SFMono-Regular,Menlo,Consolas,monospace);font-size:11.5px;line-height:1.55;color:var(--ui-text-secondary);background:var(--ui-editor-surface-background,var(--ui-bg-tertiary));border:1px solid var(--ui-stroke-tertiary);border-radius:6px;padding:7px 9px;max-height:80px;overflow:auto;scrollbar-width:thin}
+[${NOTE_UI_ATTR}="panel"] .sr-n-card[data-blocked] .sr-n-quote{box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--ui-red,var(--ui-diff-remove-foreground)) 55%,transparent)}
+
+[${NOTE_UI_ATTR}="panel"] textarea.sr-n-input{width:100%;display:block;resize:vertical;min-height:52px;max-height:160px;padding:8px 10px;border-radius:6px;border:1px solid var(--ui-stroke-tertiary);background:var(--ui-bg-tertiary);color:var(--ui-text-primary);font:inherit;font-size:12.5px;line-height:1.5;outline:none;transition:border-color .12s ease,box-shadow .12s ease,background-color .12s ease}
+[${NOTE_UI_ATTR}="panel"] textarea.sr-n-input::placeholder{color:var(--ui-text-tertiary);opacity:1}
+[${NOTE_UI_ATTR}="panel"] textarea.sr-n-input:hover{border-color:var(--ui-stroke-secondary)}
+[${NOTE_UI_ATTR}="panel"] textarea.sr-n-input:focus{border-color:var(--ui-accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--ui-accent) 22%,transparent)}
+
+[${NOTE_UI_ATTR}="panel"] .sr-n-err{font-size:11.5px;color:var(--ui-red,var(--ui-diff-remove-foreground));overflow-wrap:anywhere}
+
+[${NOTE_UI_ATTR}="panel"] .sr-n-applied-t{display:flex;align-items:center;gap:6px;padding:10px 12px 2px;font-size:11.5px;font-weight:600;color:var(--ui-text-tertiary)}
+[${NOTE_UI_ATTR}="panel"] .sr-n-applied{display:flex;flex-direction:column;padding-bottom:4px}
+[${NOTE_UI_ATTR}="panel"] .sr-n-applied-row{display:flex;align-items:flex-start;gap:8px;padding:6px 12px;font-size:11.5px;line-height:1.45;color:var(--ui-text-secondary);min-width:0}
+[${NOTE_UI_ATTR}="panel"] .sr-n-applied-row svg{flex:none;margin-top:1px;color:var(--ui-green,var(--ui-accent))}
+[${NOTE_UI_ATTR}="panel"] .sr-n-applied-row span{min-width:0;overflow-wrap:anywhere}
+
+[${NOTE_UI_ATTR}="panel"] .sr-n-foot{display:flex;align-items:center;gap:8px;flex:none;padding:8px 10px 8px 12px;border-top:1px solid var(--ui-stroke-tertiary)}
+[${NOTE_UI_ATTR}="panel"] .sr-n-hint{margin-right:auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11.5px;color:var(--ui-text-tertiary)}
+[${NOTE_UI_ATTR}="panel"] .sr-n-apply{appearance:none;display:inline-flex;align-items:center;justify-content:center;flex:none;height:26px;padding:0 10px;border:0;border-radius:2.5px;background:var(--dt-primary-solid,var(--ui-accent));color:var(--dt-primary-solid-foreground,var(--ui-bg-primary));font:inherit;font-size:12px;font-weight:500;line-height:1;cursor:pointer;transition:opacity .1s ease,background-color .1s ease}
+[${NOTE_UI_ATTR}="panel"] .sr-n-apply:hover{background:color-mix(in srgb,var(--dt-primary-solid,var(--ui-accent)) 88%,transparent)}
+[${NOTE_UI_ATTR}="panel"] .sr-n-apply:active{opacity:.85}
+[${NOTE_UI_ATTR}="panel"] .sr-n-apply:focus-visible{outline:none;box-shadow:0 0 0 3px color-mix(in srgb,var(--ui-accent) 35%,transparent)}
+[${NOTE_UI_ATTR}="panel"] .sr-n-apply[disabled]{background:var(--ui-bg-quaternary);color:var(--ui-text-tertiary);cursor:default;box-shadow:none}
+
+/* Edge grips: inlaid so the panel's rounded clip never cuts them. */
+[${NOTE_UI_ATTR}="panel"] .sr-n-resize{position:absolute;z-index:3;touch-action:none}
+[${NOTE_UI_ATTR}="panel"] .sr-n-resize::after{content:"";position:absolute;border-radius:2px;background:var(--ui-accent);opacity:0;transition:opacity .12s ease}
+[${NOTE_UI_ATTR}="panel"] .sr-n-resize:hover::after,[${NOTE_UI_ATTR}="panel"][data-resizing] .sr-n-resize:active::after{opacity:.55}
+[${NOTE_UI_ATTR}="panel"] .sr-n-resize[data-edge="left"]{top:0;bottom:0;left:0;width:5px;cursor:ew-resize}
+[${NOTE_UI_ATTR}="panel"] .sr-n-resize[data-edge="left"]::after{top:16px;bottom:16px;right:0;width:2px}
+[${NOTE_UI_ATTR}="panel"] .sr-n-resize[data-edge="right"]{top:0;bottom:0;right:0;width:5px;cursor:ew-resize}
+[${NOTE_UI_ATTR}="panel"] .sr-n-resize[data-edge="right"]::after{top:16px;bottom:16px;left:0;width:2px}
+[${NOTE_UI_ATTR}="panel"] .sr-n-resize[data-edge="top"]{left:0;right:0;top:0;height:5px;cursor:ns-resize}
+[${NOTE_UI_ATTR}="panel"] .sr-n-resize[data-edge="top"]::after{left:16px;right:16px;bottom:0;height:2px}
+[${NOTE_UI_ATTR}="panel"] .sr-n-resize[data-edge="bottom"]{left:0;right:0;bottom:0;height:5px;cursor:ns-resize}
+[${NOTE_UI_ATTR}="panel"] .sr-n-resize[data-edge="bottom"]::after{left:16px;right:16px;top:0;height:2px}
+[${NOTE_UI_ATTR}="panel"][data-narrow] .sr-n-resize[data-edge="left"],[${NOTE_UI_ATTR}="panel"][data-narrow] .sr-n-resize[data-edge="right"],[${NOTE_UI_ATTR}="panel"][data-narrow] .sr-n-resize[data-edge="bottom"],[${NOTE_UI_ATTR}="panel"]:not([data-floating]) .sr-n-resize[data-edge="right"],[${NOTE_UI_ATTR}="panel"]:not([data-floating]):not([data-narrow]) .sr-n-resize[data-edge="top"]{display:none}
+
+/* Collapsed: a small floating chip in the top-right corner. */
+[${NOTE_UI_ATTR}="tab"]{display:none;align-items:center;gap:6px;height:30px;top:12px;right:12px;padding:0 10px;border-radius:6px;border:1px solid var(--ui-stroke-secondary);background:color-mix(in srgb,var(--ui-bg-elevated) 96%,transparent);backdrop-filter:blur(0.75rem) saturate(1.08);-webkit-backdrop-filter:blur(0.75rem) saturate(1.08);color:var(--ui-text-secondary);box-shadow:var(--shadow-md);font:inherit;font-size:12px;font-weight:500;white-space:nowrap;cursor:pointer;transition:background-color .1s ease,color .1s ease;animation:sr-n-pop .12s cubic-bezier(.2,.8,.2,1)}
+[${NOTE_UI_ATTR}="tab"]:hover{color:var(--ui-text-primary);background:color-mix(in srgb,var(--ui-bg-elevated) 92%,var(--ui-text-primary))}
+[${NOTE_UI_ATTR}="tab"]:focus-visible{outline:2px solid var(--ui-accent);outline-offset:1px}
 `
 
-/** The selection bar, the composer and the handoff. One instance per page: it listens on the
- *  document, reads a native text selection inside this plugin's own surfaces, and places the bar
- *  and the composer in viewport coordinates so a scroll container can never clip them. */
-export function createRequestUi(ctx) {
+/** The annotation bar, the Notes panel and the Apply pass. One instance per plugin: it listens on
+ *  the document, reads a native text selection inside this plugin's own surfaces, and keeps one
+ *  note queue per file. */
+export function createAnnotateUi(ctx) {
   const doc = ctx?.document ?? globalThis.document
   const view = doc?.defaultView ?? globalThis
 
@@ -4717,43 +4645,51 @@ export function createRequestUi(ctx) {
     return null
   }
 
-  const style = requestEl(doc, 'style', { id: REQUEST_STYLE_ID })
+  const styleNode = noteEl(doc, 'style', { id: NOTE_STYLE_ID })
 
-  style.textContent = REQUEST_STYLE
+  styleNode.textContent = NOTE_STYLE
 
-  if (!doc.getElementById(REQUEST_STYLE_ID)) {
-    doc.head.append(style)
+  if (!doc.getElementById(NOTE_STYLE_ID)) {
+    doc.head.append(styleNode)
   }
 
-  const bar = requestEl(doc, 'div', { role: 'toolbar', 'aria-label': 'Change request actions', [REQUEST_UI_ATTR]: 'bar' })
+  const bar = noteEl(doc, 'div', { role: 'toolbar', 'aria-label': 'Annotation', [NOTE_UI_ATTR]: 'bar' })
+  const panel = noteEl(doc, 'aside', { 'aria-label': 'Notes', [NOTE_UI_ATTR]: 'panel' })
+  const tab = noteEl(doc, 'button', { type: 'button', [NOTE_UI_ATTR]: 'tab' })
 
   bar.style.display = 'none'
-  doc.body.append(bar)
+  panel.style.display = 'none'
+  tab.style.display = 'none'
+  doc.body.append(bar, panel, tab)
 
+  const buckets = new Map()
   let pending = null // { text, start, end, rect, file, profile, subsystem, key, blockId }
-  let open = null // { kind, file, profile, subsystem, key, blockId, ranges, dirty, text, summary, node }
   let seen = null
+  let currentKey = null
+  let collapsed = false
   let disposed = false
+  let serial = 0
 
   const nodeOf = target => (target?.nodeType === 1 ? target : target?.parentElement ?? null)
-  const inUi = target => Boolean(nodeOf(target)?.closest?.(`[${REQUEST_UI_ATTR}]`))
+  const inUi = target => Boolean(nodeOf(target)?.closest?.(`[${NOTE_UI_ATTR}]`))
 
   /** The review surface a selection sits inside: its file and profile, plus the pending block when
    *  the selection is inside one. Null outside the surfaces this plugin renders. */
   const surfaceOf = target => {
-    const el = nodeOf(target)?.closest?.(`[${REQUEST_FILE_ATTR}], [${REQUEST_EDITOR_ATTR}]`)
+    const el = nodeOf(target)?.closest?.(`[${NOTE_FILE_ATTR}], [${NOTE_EDITOR_ATTR}]`)
 
     if (!el) {
       return null
     }
 
     const attr = name => el.getAttribute(name) || ''
+    const isFile = el.hasAttribute(NOTE_FILE_ATTR)
     const block = nodeOf(target)?.closest?.('[data-block]')
 
     return {
       el,
-      editor: !el.hasAttribute(REQUEST_FILE_ATTR),
-      file: attr(el.hasAttribute(REQUEST_FILE_ATTR) ? REQUEST_FILE_ATTR : REQUEST_EDITOR_ATTR),
+      editor: !isFile,
+      file: attr(isFile ? NOTE_FILE_ATTR : NOTE_EDITOR_ATTR),
       profile: attr('data-review-profile'),
       subsystem: attr('data-review-subsystem'),
       key: attr('data-review-key'),
@@ -4768,7 +4704,12 @@ export function createRequestUi(ctx) {
       return $libEditor.get()?.text ?? ''
     }
 
-    const diff = queryClient?.getQueryData?.(diffKey(surface))
+    // The diff query lives under diffQueryKey (which appends the file's version), so match by the
+    // key prefix rather than looking up one exact key the surface cannot name.
+    const cached = queryClient?.getQueriesData?.({ queryKey: diffKey(surface) })
+    const diff = Array.isArray(cached)
+      ? cached.find(([, data]) => data?.status === 'ok')?.[1]
+      : queryClient?.getQueryData?.(diffKey(surface))
 
     if (!diff || diff.status !== 'ok') {
       return ''
@@ -4791,12 +4732,19 @@ export function createRequestUi(ctx) {
     return lines.join('\n')
   }
 
-  /** A selection made inside the Library editor's textarea. A textarea keeps its own selection in
-   *  selectionStart/selectionEnd, not in window.getSelection(), so it is read here. */
+  /** A selection made inside a textarea of a review surface — the Library editor or the block
+   *  editor opened from Edit. A textarea keeps its own selection in selectionStart/selectionEnd,
+   *  not in window.getSelection(), so it is read here. */
   const editorSelection = () => {
     const active = doc.activeElement
 
-    if (!active || active.tagName !== 'TEXTAREA' || !active.hasAttribute(REQUEST_EDITOR_ATTR)) {
+    if (!active || active.tagName !== 'TEXTAREA' || inUi(active)) {
+      return null
+    }
+
+    const surface = surfaceOf(active)
+
+    if (!surface) {
       return null
     }
 
@@ -4807,27 +4755,28 @@ export function createRequestUi(ctx) {
       return null
     }
 
-    const text = String(active.value ?? '').slice(start, end)
+    const value = String(active.value ?? '')
+    const text = value.slice(start, end)
 
-    if (!text.trim() || text.length > REQUEST_QUOTE_MAX) {
+    if (!text.trim() || text.length > NOTE_QUOTE_MAX) {
       return null
     }
 
-    const surface = surfaceOf(active)
-
-    if (!surface) {
-      return null
-    }
-
-    // Where the caret ends inside the box, for the bar to sit at. Without layout (tests) fall back
-    // to the box's own rectangle.
     const box = typeof active.getBoundingClientRect === 'function'
       ? active.getBoundingClientRect()
       : { bottom: 0, height: 0, left: 0, right: 0, top: 0, width: 0 }
 
-    const span = quoteRange(String(active.value ?? ''), text) ?? { start: null, end: null }
+    // Line numbers come from the file text only where the textarea shows that whole text (the
+    // Library editor). A block editor shows the edited block, so its quote carries no range.
+    const span = surface.editor ? quoteRange(value, text) : null
 
-    return { ...surface, text: clipQuote(text), rect: box, range: null, start: span.start, end: span.end }
+    return {
+      ...surface,
+      text: clipQuote(text),
+      rect: box,
+      start: span ? span.start : null,
+      end: span ? span.end : null
+    }
   }
 
   const readSelection = () => {
@@ -4845,15 +4794,19 @@ export function createRequestUi(ctx) {
 
     const text = selection.toString()
 
-    if (!text.trim() || text.length > REQUEST_QUOTE_MAX) {
+    if (!text.trim() || text.length > NOTE_QUOTE_MAX) {
       return null
     }
 
     const anchor = nodeOf(selection.anchorNode)
     const focus = nodeOf(selection.focusNode)
 
-    // A selection with an end inside an input or this plugin's own composer is not a quote.
+    // A selection with an end inside an input or this plugin's own UI is not a quote.
     if (!anchor || !focus || anchor.closest?.('input, textarea') || focus.closest?.('input, textarea')) {
+      return null
+    }
+
+    if (anchor.closest?.(`[${NOTE_UI_ATTR}]`) || focus.closest?.(`[${NOTE_UI_ATTR}]`)) {
       return null
     }
 
@@ -4876,8 +4829,756 @@ export function createRequestUi(ctx) {
 
     const span = quoteRange(fileText(surface), text) ?? { start: null, end: null }
 
-    return { ...surface, text: clipQuote(text), rect: box, range, start: span.start, end: span.end }
+    return { ...surface, text: clipQuote(text), rect: box, start: span.start, end: span.end }
   }
+
+  // -- the file currently open on the page ------------------------------------------------------
+
+  /** The file whose detail the page shows right now: the diff detail when one is open, else the
+   *  Library editor. Null when the page shows neither. */
+  const surfaceNow = () => {
+    const el = doc.querySelector?.(`[${NOTE_FILE_ATTR}]`) || doc.querySelector?.(`[${NOTE_EDITOR_ATTR}]`)
+
+    if (!el) {
+      return null
+    }
+
+    const attr = name => el.getAttribute(name) || ''
+    const isFile = el.hasAttribute(NOTE_FILE_ATTR)
+
+    return {
+      editor: !isFile,
+      file: attr(isFile ? NOTE_FILE_ATTR : NOTE_EDITOR_ATTR),
+      profile: attr('data-review-profile'),
+      subsystem: attr('data-review-subsystem'),
+      key: attr('data-review-key')
+    }
+  }
+
+  const bucketFor = surface => {
+    const key = notesKey(surface)
+    let bucket = buckets.get(key)
+
+    if (!bucket) {
+      bucket = {
+        key,
+        file: surface.file || '',
+        profile: surface.profile || '',
+        subsystem: surface.subsystem || '',
+        fileKey: surface.key || '',
+        editor: Boolean(surface.editor),
+        notes: [],
+        applied: [],
+        applying: false,
+        error: ''
+      }
+      buckets.set(key, bucket)
+    }
+
+    return bucket
+  }
+
+  /** Leaving a file clears its applied group; its drafts stay queued until applied or removed. */
+  const syncCurrent = () => {
+    const surface = surfaceNow()
+    const key = surface ? notesKey(surface) : null
+
+    if (key !== currentKey) {
+      if (currentKey) {
+        const left = buckets.get(currentKey)
+
+        if (left) {
+          left.applied = []
+        }
+      }
+
+      currentKey = key
+      collapsed = false
+    }
+
+    return surface
+  }
+
+  const currentBucket = () => (currentKey ? buckets.get(currentKey) ?? null : null)
+
+  // -- the panel --------------------------------------------------------------------------------
+
+  const ICON_PEN = 'M11.3 2.4l2.3 2.3-7.6 7.6-2.9.6.6-2.9zM9.6 4.1l2.3 2.3'
+  const ICON_CLOSE = 'M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6'
+  const ICON_CHEVRON = 'M6.2 3.8l4.4 4.2-4.4 4.2'
+  const ICON_GRIP = 'M6 3.6h.01M10 3.6h.01M6 8h.01M10 8h.01M6 12.4h.01M10 12.4h.01'
+  const ICON_CHECK = 'M3.4 8.4l3 3 6.2-7'
+  const SVG_NS = 'http://www.w3.org/2000/svg'
+
+  const svgIcon = (pathD, size = 14) => {
+    if (typeof doc.createElementNS !== 'function') {
+      return null
+    }
+
+    const svg = doc.createElementNS(SVG_NS, 'svg')
+
+    svg.setAttribute('viewBox', '0 0 16 16')
+    svg.setAttribute('width', String(size))
+    svg.setAttribute('height', String(size))
+    svg.setAttribute('fill', 'none')
+    svg.setAttribute('stroke', 'currentColor')
+    svg.setAttribute('stroke-width', '1.5')
+    svg.setAttribute('stroke-linecap', 'round')
+    svg.setAttribute('stroke-linejoin', 'round')
+    svg.setAttribute('aria-hidden', 'true')
+
+    const path = doc.createElementNS(SVG_NS, 'path')
+
+    path.setAttribute('d', pathD)
+    svg.append(path)
+
+    return svg
+  }
+
+  const iconButton = (label, title, iconPath) => {
+    const button = noteEl(doc, 'button', {
+      type: 'button',
+      class: 'sr-n-iconbtn',
+      'aria-label': label,
+      title
+    })
+    const icon = svgIcon(iconPath)
+
+    if (icon) {
+      button.append(icon)
+    }
+
+    return button
+  }
+
+  const head = noteEl(doc, 'div', { class: 'sr-n-head', title: 'Drag to move · double-click to dock' })
+  const grip = noteEl(doc, 'span', { class: 'sr-n-grip', 'aria-hidden': 'true' })
+  const gripIcon = svgIcon(ICON_GRIP, 12)
+
+  if (gripIcon) {
+    grip.append(gripIcon)
+  }
+
+  const headTitle = noteEl(doc, 'span', { class: 'sr-n-title', text: 'Notes' })
+  const countNode = noteEl(doc, 'span', { class: 'sr-n-count' })
+  const headFile = noteEl(doc, 'span', { class: 'sr-n-file' })
+  const collapseBtn = iconButton('Collapse notes', 'Collapse panel', ICON_CHEVRON)
+
+  head.append(grip, headTitle, countNode, headFile, collapseBtn)
+
+  const listNode = noteEl(doc, 'div', { class: 'sr-n-list' })
+  const applyButton = noteEl(doc, 'button', { type: 'button', class: 'sr-n-apply', 'aria-label': 'Apply notes' })
+  const hintNode = noteEl(doc, 'span', { class: 'sr-n-hint' })
+  const errorNode = noteEl(doc, 'div', { class: 'sr-n-err', role: 'alert' })
+  const footNode = noteEl(doc, 'div', { class: 'sr-n-foot' }, hintNode, errorNode, applyButton)
+
+  const resizeLeft = noteEl(doc, 'div', { class: 'sr-n-resize', 'data-edge': 'left', role: 'separator', 'aria-orientation': 'vertical', 'aria-label': 'Resize notes panel' })
+  const resizeTop = noteEl(doc, 'div', { class: 'sr-n-resize', 'data-edge': 'top', role: 'separator', 'aria-orientation': 'horizontal', 'aria-label': 'Resize notes panel' })
+  const resizeBottom = noteEl(doc, 'div', { class: 'sr-n-resize', 'data-edge': 'bottom', role: 'separator', 'aria-orientation': 'horizontal', 'aria-label': 'Resize notes panel' })
+  const resizeRight = noteEl(doc, 'div', { class: 'sr-n-resize', 'data-edge': 'right', role: 'separator', 'aria-orientation': 'vertical', 'aria-label': 'Resize notes panel' })
+
+  panel.append(head, listNode, footNode, resizeLeft, resizeTop, resizeBottom, resizeRight)
+
+  // -- geometry: docked rail by default, free-floating once dragged or pulled off the dock -------
+
+  const MIN_WIDTH = 260
+  const MIN_HEIGHT = 160
+  const GEO_KEY = 'notesPanel'
+  let geo = { floating: null, railHeight: null, sheet: 300, width: 320 }
+
+  try {
+    const saved = ctx.storage?.get?.(GEO_KEY, null)
+
+    if (saved && typeof saved === 'object') {
+      geo = { ...geo, ...saved }
+
+      if (geo.floating && typeof geo.floating === 'object') {
+        geo.floating = {
+          height: Number(geo.floating.height) || 420,
+          left: Number(geo.floating.left) || 0,
+          top: Number(geo.floating.top) || 0,
+          width: Number(geo.floating.width) || 320
+        }
+      } else {
+        geo.floating = null
+      }
+    }
+
+    geo.railHeight = Number.isFinite(Number(geo.railHeight)) && Number(geo.railHeight) > 0 ? Number(geo.railHeight) : null
+  } catch {
+    // storage unavailable: start docked at the default width
+  }
+
+  const saveGeo = () => {
+    try {
+      ctx.storage?.set?.(GEO_KEY, geo)
+    } catch {
+      // an unsaved geometry only resets on the next page load
+    }
+  }
+
+  const isNarrow = () => (view.innerWidth || 1280) <= 560
+
+  const clampGeo = () => {
+    const vw = view.innerWidth || 1280
+    const vh = view.innerHeight || 800
+
+    if (geo.floating) {
+      const width = Math.max(MIN_WIDTH, Math.min(geo.floating.width, vw - 16))
+      const height = Math.max(MIN_HEIGHT, Math.min(geo.floating.height, vh - 16))
+
+      geo.floating = {
+        height,
+        left: Math.max(8, Math.min(geo.floating.left, vw - width - 8)),
+        top: Math.max(8, Math.min(geo.floating.top, vh - height - 8)),
+        width
+      }
+    } else {
+      geo.width = Math.max(MIN_WIDTH, Math.min(geo.width, Math.max(MIN_WIDTH, vw - 24)))
+      geo.sheet = Math.max(MIN_HEIGHT, Math.min(geo.sheet, Math.round(vh * 0.6)))
+      if (geo.railHeight != null) {
+        geo.railHeight = Math.max(MIN_HEIGHT, Math.min(geo.railHeight, vh - 32))
+      }
+    }
+  }
+
+  let railTop = 12
+
+  const applyGeometry = () => {
+    clampGeo()
+
+    panel.style.left = ''
+    panel.style.right = ''
+    panel.style.top = ''
+    panel.style.bottom = ''
+    panel.style.width = ''
+    panel.style.height = ''
+
+    if (geo.floating) {
+      panel.style.left = `${geo.floating.left}px`
+      panel.style.top = `${geo.floating.top}px`
+      panel.style.width = `${geo.floating.width}px`
+      panel.style.height = `${geo.floating.height}px`
+    } else if (isNarrow()) {
+      panel.style.left = '8px'
+      panel.style.right = '8px'
+      panel.style.bottom = '8px'
+      panel.style.height = `${geo.sheet}px`
+    } else {
+      // Docked rail sits inside the page's own frame, so it never covers the app tab bar.
+      const rootRect = typeof doc.querySelector?.('[data-review-root]')?.getBoundingClientRect === 'function'
+        ? doc.querySelector('[data-review-root]').getBoundingClientRect()
+        : null
+      const top = rootRect && rootRect.height > 0 ? Math.round(rootRect.top + 8) : 12
+
+      railTop = Math.max(8, top)
+      panel.style.top = `${railTop}px`
+      panel.style.right = '8px'
+      panel.style.width = `${geo.width}px`
+
+      if (geo.railHeight) {
+        const height = Math.max(MIN_HEIGHT, Math.min(geo.railHeight, (view.innerHeight || 800) - railTop - 8))
+
+        geo.railHeight = height
+        panel.style.height = `${height}px`
+      } else {
+        panel.style.bottom = '8px'
+      }
+    }
+
+    if (isNarrow()) {
+      panel.setAttribute('data-narrow', '')
+    } else {
+      panel.removeAttribute('data-narrow')
+    }
+
+    if (geo.floating) {
+      panel.setAttribute('data-floating', '')
+    } else {
+      panel.removeAttribute('data-floating')
+    }
+
+    reserveRail()
+  }
+
+  /** A docked rail pushes the page content left instead of covering the diff. */
+  const reserveRail = () => {
+    const root = doc.querySelector?.('[data-review-root]')
+
+    if (!root) {
+      return
+    }
+
+    const show = panel.style.display !== 'none' && !geo.floating && !isNarrow()
+
+    root.style.paddingRight = show ? `${geo.width + 40}px` : ''
+  }
+
+  const rectOf = () => (typeof panel.getBoundingClientRect === 'function'
+    ? panel.getBoundingClientRect()
+    : { bottom: 0, height: 0, left: 0, right: 0, top: 0, width: 0 })
+
+  /** Header drag: a docked panel converts to floating on the first pointer move. */
+  const startDrag = event => {
+    if (event.button !== undefined && event.button !== 0) {
+      return
+    }
+
+    if (nodeOf(event.target)?.closest?.('button')) {
+      return
+    }
+
+    const rect = rectOf()
+    const origin = { x: event.clientX, y: event.clientY }
+    const from = geo.floating
+      ? { ...geo.floating }
+      : { height: rect.height || Math.round((view.innerHeight || 800) - 24), left: rect.left, top: rect.top, width: rect.width || geo.width }
+
+    event.preventDefault?.()
+    head.setAttribute('data-dragging', '')
+    panel.setAttribute('data-moving', '')
+
+    const move = e => {
+      geo.floating = {
+        height: from.height,
+        left: from.left + (e.clientX - origin.x),
+        top: from.top + (e.clientY - origin.y),
+        width: from.width
+      }
+      applyGeometry()
+    }
+
+    const up = () => {
+      view.removeEventListener?.('pointermove', move)
+      view.removeEventListener?.('pointerup', up)
+      view.removeEventListener?.('pointercancel', up)
+      head.removeAttribute?.('data-dragging')
+      panel.removeAttribute?.('data-moving')
+      saveGeo()
+    }
+
+    view.addEventListener?.('pointermove', move)
+    view.addEventListener?.('pointerup', up)
+    view.addEventListener?.('pointercancel', up)
+  }
+
+  /** Edge resize. Left changes width; top and bottom change height. Pulling an edge on the docked
+   *  rail turns it floating first, so nothing jumps when the pointer is released. */
+  const startResize = edge => event => {
+    if (event.button !== undefined && event.button !== 0) {
+      return
+    }
+
+    event.preventDefault?.()
+    event.stopPropagation?.()
+
+    const vw = view.innerWidth || 1280
+    const vh = view.innerHeight || 800
+    const floating = geo.floating ? { ...geo.floating } : null
+    const sheet = !floating && isNarrow()
+
+    panel.setAttribute('data-resizing', '')
+
+    const move = e => {
+      if (edge === 'left' && !isNarrow()) {
+        const right = floating ? floating.left + floating.width : vw - 12
+        const width = Math.max(MIN_WIDTH, Math.min(right - e.clientX, vw - 24))
+
+        if (floating) {
+          geo.floating = { ...floating, left: right - width, width }
+        } else {
+          geo.width = width
+        }
+      } else if (edge === 'right' && floating) {
+        geo.floating = { ...floating, width: Math.max(MIN_WIDTH, Math.min(e.clientX - floating.left, vw - floating.left - 8)) }
+      } else if (edge === 'bottom') {
+        if (floating) {
+          geo.floating = { ...floating, height: Math.max(MIN_HEIGHT, Math.min(e.clientY - floating.top, vh - floating.top - 8)) }
+        } else if (!isNarrow()) {
+          // Pulled all the way down, the rail snaps back to full height.
+          geo.railHeight = e.clientY >= vh - 16
+            ? null
+            : Math.max(MIN_HEIGHT, Math.min(e.clientY - railTop, vh - railTop - 8))
+        }
+      } else if (edge === 'top') {
+        if (floating) {
+          const bottom = floating.top + floating.height
+          const top = Math.max(8, Math.min(e.clientY, bottom - MIN_HEIGHT))
+
+          geo.floating = { ...floating, height: bottom - top, top }
+        } else if (sheet) {
+          geo.sheet = Math.max(MIN_HEIGHT, Math.min(vh - 8 - e.clientY, Math.round(vh * 0.9)))
+        }
+      }
+
+      applyGeometry()
+    }
+
+    const up = () => {
+      view.removeEventListener?.('pointermove', move)
+      view.removeEventListener?.('pointerup', up)
+      view.removeEventListener?.('pointercancel', up)
+      panel.removeAttribute?.('data-resizing')
+      saveGeo()
+    }
+
+    view.addEventListener?.('pointermove', move)
+    view.addEventListener?.('pointerup', up)
+    view.addEventListener?.('pointercancel', up)
+  }
+
+  head.addEventListener('pointerdown', startDrag)
+  head.addEventListener('dblclick', event => {
+    if (nodeOf(event.target)?.closest?.('button')) {
+      return
+    }
+
+    geo.floating = null
+    applyGeometry()
+    saveGeo()
+  })
+  resizeLeft.addEventListener('pointerdown', startResize('left'))
+  resizeTop.addEventListener('pointerdown', startResize('top'))
+  resizeBottom.addEventListener('pointerdown', startResize('bottom'))
+  resizeRight.addEventListener('pointerdown', startResize('right'))
+
+  /** The apply button's label and enabled state follow what the cards hold. */
+  const refreshApply = bucket => {
+    const ready = bucket ? bucket.notes.filter(note => String(note.instruction || '').trim()) : []
+
+    if (!bucket || bucket.notes.length === 0) {
+      applyButton.style.display = 'none'
+      hintNode.textContent = ''
+    } else {
+      applyButton.style.display = ''
+      applyButton.disabled = bucket.applying || ready.length === 0
+      applyButton.textContent = bucket.applying ? 'Applying…' : 'Apply'
+      applyButton.setAttribute('aria-label', ready.length === 1 ? 'Apply 1 note' : `Apply ${ready.length} notes`)
+      hintNode.textContent = ready.length ? 'Ctrl/⌘ + Enter' : 'Write what should change in each note.'
+    }
+
+    errorNode.textContent = bucket?.error ?? ''
+  }
+
+  const noteCard = (bucket, note, index) => {
+    const input = noteEl(doc, 'textarea', {
+      class: 'sr-n-input',
+      rows: 2,
+      'aria-label': 'Annotation',
+      placeholder: 'What should change here?',
+      text: note.instruction
+    })
+
+    input.addEventListener('input', () => {
+      note.instruction = input.value
+      refreshApply(bucket)
+    })
+    input.addEventListener('keydown', event => {
+      if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
+        event.preventDefault()
+        void applyBucket()
+      } else if (event.key === 'Escape') {
+        event.preventDefault()
+        event.stopPropagation()
+        input.blur?.()
+      }
+    })
+
+    const removeBtn = iconButton('Remove note', 'Remove note', ICON_CLOSE)
+
+    removeBtn.classList?.add?.('sr-n-remove')
+    removeBtn.addEventListener('click', event => {
+      event.stopPropagation()
+      bucket.notes = bucket.notes.filter(item => item.id !== note.id)
+      bucket.error = ''
+      renderPanel()
+    })
+
+    const card = noteEl(
+      doc,
+      'div',
+      { class: 'sr-n-card', 'data-note': String(note.id), 'data-blocked': note.error ? true : undefined },
+      noteEl(
+        doc,
+        'div',
+        { class: 'sr-n-meta' },
+        noteEl(doc, 'span', { class: 'sr-n-num', text: String(index) }),
+        noteEl(doc, 'span', { class: 'sr-n-range', text: noteRangeLabel(note) }),
+        removeBtn
+      ),
+      noteEl(doc, 'div', { class: 'sr-n-quote', text: quotePreview(note.quote) }),
+      input,
+      note.error ? noteEl(doc, 'div', { class: 'sr-n-err', role: 'alert', text: note.error }) : null
+    )
+
+    note._input = input
+
+    return card
+  }
+
+  const renderPanel = () => {
+    const bucket = currentBucket()
+    const pendingCount = bucket ? bucket.notes.length : 0
+    const appliedCount = bucket ? bucket.applied.length : 0
+    const total = pendingCount + appliedCount
+
+    const showPanel = Boolean(bucket) && total > 0 && !collapsed
+
+    applyGeometry()
+    panel.style.display = showPanel ? 'flex' : 'none'
+    reserveRail()
+    tab.style.display = bucket && total > 0 && collapsed ? 'inline-flex' : 'none'
+
+    if (tab) {
+      tab.textContent = `Notes (${total})`
+    }
+
+    if (!showPanel) {
+      return
+    }
+
+    const base = String(bucket.file || '').split('/').pop() || bucket.file || ''
+
+    headFile.textContent = base
+    headFile.setAttribute('title', bucket.file || '')
+    countNode.textContent = `${total}`
+
+    const nodes = bucket.notes.map((note, index) => noteCard(bucket, note, index + 1))
+
+    if (bucket.applied.length) {
+      nodes.push(
+        noteEl(
+          doc,
+          'div',
+          { class: 'sr-n-applied-t' },
+          noteEl(doc, 'span', { text: 'Applied' }),
+          noteEl(doc, 'span', { text: `${bucket.applied.length}` })
+        )
+      )
+      const applied = noteEl(doc, 'div', { class: 'sr-n-applied' })
+
+      for (const item of bucket.applied) {
+        const row = noteEl(doc, 'div', { class: 'sr-n-applied-row', title: item.instruction })
+        const check = svgIcon(ICON_CHECK, 12)
+
+        if (check) {
+          row.append(check)
+        }
+
+        row.append(noteEl(doc, 'span', { text: `${noteRangeLabel(item)} · ${String(item.instruction || '').trim()}`.slice(0, 220) }))
+        applied.append(row)
+      }
+
+      nodes.push(applied)
+    }
+
+    listNode.replaceChildren(...nodes)
+    refreshApply(bucket)
+  }
+
+  const addNote = found => {
+    if (!found) {
+      return
+    }
+
+    const bucket = bucketFor(found)
+
+    currentKey = bucket.key
+    collapsed = false
+
+    const note = {
+      id: (serial += 1),
+      quote: clipQuote(found.text),
+      start: found.start,
+      end: found.end,
+      blockId: found.blockId || null,
+      instruction: '',
+      error: ''
+    }
+
+    bucket.notes.push(note)
+    hideBar()
+    doc.getSelection?.()?.removeAllRanges?.()
+    renderPanel()
+    note._input?.focus?.()
+    note._input?.scrollIntoView?.({ block: 'nearest' })
+  }
+
+  // -- Apply ------------------------------------------------------------------------------------
+
+  const askModel = async params => {
+    if (typeof host?.request !== 'function') {
+      throw new Error('This Hermes Desktop build cannot run a one-shot model call (no host.request).')
+    }
+
+    // The active session only lends its model and profile, as the Action Bar's cards do; nothing is
+    // added to its history. Without one the call falls to the configured auxiliary backend.
+    const sessionId = host.state?.activeSessionId?.get?.() || undefined
+    const result = await host.request(
+      'llm.oneshot',
+      sessionId ? { ...params, session_id: sessionId } : params,
+      NOTE_ONESHOT_TIMEOUT_MS
+    )
+
+    return cleanRewrite(result)
+  }
+
+  const applyBucket = async () => {
+    const bucket = currentBucket()
+
+    if (!bucket || bucket.applying) {
+      return
+    }
+
+    const ready = bucket.notes.filter(note => String(note.instruction || '').trim())
+
+    if (!ready.length) {
+      return
+    }
+
+    bucket.applying = true
+    bucket.error = ''
+    for (const note of bucket.notes) {
+      note.error = ''
+    }
+    renderPanel()
+
+    const ok = []
+    const fileRef = { profile: bucket.profile, subsystem: bucket.subsystem, key: bucket.fileKey }
+
+    try {
+      if (bucket.editor) {
+        if (isDirty($libEditor.get())) {
+          throw new Error('Save the file first so the notes apply to the text you see.')
+        }
+
+        const info = await ctx.rest(libraryFilePath(bucket.profile, bucket.fileKey))
+        const rewrite = await askModel(applyPrompt({ file: bucket.file, text: String(info?.text ?? ''), notes: ready }))
+
+        if (!rewrite || !rewrite.trim()) {
+          throw new Error('The model returned no text.')
+        }
+
+        await ctx.rest(libraryFilePath(bucket.profile, bucket.fileKey), {
+          method: 'PUT',
+          body: { text: rewrite, version: info?.version }
+        })
+        ok.push(...ready)
+      } else {
+        const edits = await ctx.rest(editsPath(fileRef))
+        const blocks = edits?.blocks ?? {}
+        const groups = new Map()
+
+        for (const note of ready) {
+          const blockId = note.blockId || ''
+
+          if (!groups.has(blockId)) {
+            groups.set(blockId, [])
+          }
+
+          groups.get(blockId).push(note)
+        }
+
+        for (const [blockId, group] of groups) {
+          const info = blockId ? blocks[blockId] : null
+
+          if (!info) {
+            for (const note of group) {
+              note.error = 'This note is not on an editable change any more.'
+            }
+
+            continue
+          }
+
+          try {
+            const rewrite = await askModel(applyPrompt({ file: bucket.file, text: String(info.text ?? ''), notes: group }))
+
+            if (!rewrite || !rewrite.trim()) {
+              throw new Error('The model returned no text.')
+            }
+
+            const result = await ctx.rest(editPath(fileRef, blockId), {
+              method: 'POST',
+              body: { text: rewrite, apply: false }
+            })
+
+            if (result?.status === 'saved') {
+              ok.push(...group)
+            } else {
+              const reason = result?.error || (result?.status === 'already_handled'
+                ? 'This change was already handled.'
+                : 'The draft could not be saved.')
+
+              for (const note of group) {
+                note.error = reason
+              }
+            }
+          } catch (error) {
+            const reason = String(error?.message || error || 'The model call failed.')
+
+            for (const note of group) {
+              note.error = reason
+            }
+          }
+        }
+      }
+    } catch (error) {
+      bucket.error = String(error?.message || error || 'Could not apply the notes.')
+    }
+
+    if (ok.length) {
+      const done = new Set(ok)
+
+      bucket.notes = bucket.notes.filter(note => !done.has(note))
+      bucket.applied = [
+        ...bucket.applied,
+        ...ok.map(note => ({ id: note.id, quote: note.quote, start: note.start, end: note.end, instruction: note.instruction }))
+      ]
+    }
+
+    bucket.applying = false
+
+    const failed = bucket.error || bucket.notes.find(note => note.error)?.error || ''
+
+    if (failed) {
+      host.notify?.({ kind: 'error', message: `Annotations were not applied: ${failed}` })
+    } else if (ok.length) {
+      host.notify?.({ kind: 'success', message: `Applied ${ok.length} ${ok.length === 1 ? 'note' : 'notes'} to the draft` })
+    }
+
+    try {
+      queryClient?.invalidateQueries?.({ queryKey: diffKey(fileRef) })
+      queryClient?.invalidateQueries?.({ queryKey: [ID, 'files'] })
+      queryClient?.invalidateQueries?.({ queryKey: [ID, 'pending'] })
+      if (bucket.editor) {
+        queryClient?.invalidateQueries?.({ queryKey: [ID, 'library'] })
+      }
+    } catch {
+      // an invalidate that throws is only a stale view, not a lost edit
+    }
+
+    renderPanel()
+  }
+
+  applyButton.addEventListener('mousedown', event => event.preventDefault())
+  applyButton.addEventListener('click', event => {
+    event.stopPropagation()
+    void applyBucket()
+  })
+
+  collapseBtn.addEventListener('click', event => {
+    event.stopPropagation()
+    collapsed = true
+    renderPanel()
+  })
+
+  tab.addEventListener('click', event => {
+    event.stopPropagation()
+    collapsed = false
+    renderPanel()
+  })
+
+  // -- the selection bar ------------------------------------------------------------------------
 
   const hideBar = () => {
     if (!pending) {
@@ -4888,6 +5589,60 @@ export function createRequestUi(ctx) {
     bar.style.display = 'none'
   }
 
+  // Another plugin can dock its own floating toolbar at the same selection (the Action Bar does:
+  // same body-level fixed pill, same z-index, same "8px above the selection" slot). The page marker
+  // hides the Action Bar while the review page is mounted; if anything else is still in the slot,
+  // step above it rather than paint over its buttons.
+  const otherFloatingAt = top => {
+    const nodes = doc.body && doc.body.children ? Array.from(doc.body.children) : []
+
+    for (const node of nodes) {
+      if (!node || typeof node.hasAttribute !== 'function') {
+        continue
+      }
+
+      if (node.hasAttribute(NOTE_UI_ATTR)) {
+        continue
+      }
+
+      if (typeof node.getBoundingClientRect !== 'function') {
+        continue
+      }
+
+      const style = view.getComputedStyle ? view.getComputedStyle(node) : null
+
+      if (style && (style.position !== 'fixed' || style.display === 'none' || style.visibility === 'hidden')) {
+        continue
+      }
+
+      const rect = node.getBoundingClientRect()
+
+      if (!rect || (!rect.width && !rect.height)) {
+        continue
+      }
+
+      if (rect.top > top + 60 || rect.bottom < top - 8) {
+        continue
+      }
+
+      return rect
+    }
+
+    return null
+  }
+
+  const clearOf = (top, height) => {
+    const other = otherFloatingAt(top)
+
+    if (!other) {
+      return top
+    }
+
+    const above = other.top - height - 8
+
+    return above >= 8 ? above : other.bottom + 8
+  }
+
   const placeBar = () => {
     if (!pending) {
       return
@@ -4895,7 +5650,7 @@ export function createRequestUi(ctx) {
 
     bar.style.display = 'flex'
 
-    const width = bar.offsetWidth || 210
+    const width = bar.offsetWidth || 120
     const height = bar.offsetHeight || 34
     const box = pending.rect
     let top = box.top - height - 8
@@ -4904,29 +5659,35 @@ export function createRequestUi(ctx) {
       top = box.bottom + 8
     }
 
+    top = clearOf(top, height)
+
     bar.style.left = `${Math.max(8, Math.min(box.left + box.width / 2 - width / 2, view.innerWidth - width - 8))}px`
     bar.style.top = `${Math.max(8, Math.min(top, view.innerHeight - height - 8))}px`
   }
 
   const buildBar = () => {
-    const action = (label, kind) => {
-      const button = requestEl(doc, 'button', { type: 'button', 'aria-label': label, text: label })
+    const button = noteEl(doc, 'button', { type: 'button', 'aria-label': 'Annotate', title: 'Annotate the selected text' })
+    const icon = svgIcon(ICON_PEN, 14)
+    const label = noteEl(doc, 'span', { text: 'Annotate' })
 
-      // A mouse-down on a button would collapse the selection the bar is about.
-      button.addEventListener('mousedown', event => event.preventDefault())
-      button.addEventListener('click', event => {
-        event.stopPropagation()
-        startComposer(kind)
-      })
-
-      return button
+    if (icon) {
+      button.append(icon)
     }
 
-    bar.replaceChildren(action('Request change', 'change'), action('Annotate change', 'annotate'))
+    button.append(label)
+
+    // A mouse-down on a button would collapse the selection the bar is about.
+    button.addEventListener('mousedown', event => event.preventDefault())
+    button.addEventListener('click', event => {
+      event.stopPropagation()
+      addNote(pending)
+    })
+
+    bar.replaceChildren(button)
   }
 
   const refresh = () => {
-    if (disposed || open) {
+    if (disposed) {
       return
     }
 
@@ -4938,7 +5699,9 @@ export function createRequestUi(ctx) {
       return
     }
 
-    if (!pending && seen && sameRange({ start: seen.start, end: seen.end }, found) && seen.text === found.text) {
+    const same = pending && pending.start === found.start && pending.end === found.end && pending.text === found.text
+
+    if (same) {
       return
     }
 
@@ -4948,319 +5711,9 @@ export function createRequestUi(ctx) {
     placeBar()
   }
 
-  const placeComposer = () => {
-    if (!open) {
-      return
-    }
-
-    const node = open.node
-    const width = Math.min(420, view.innerWidth - 16)
-    const rect = open.rect
-
-    node.style.width = `${width}px`
-
-    const height = node.offsetHeight || 240
-    const below = view.innerHeight - rect.bottom - 8
-    const top = below > height + 8 ? rect.bottom + 8 : Math.max(8, rect.top - height - 8)
-
-    node.style.left = `${Math.max(8, Math.min(rect.left, view.innerWidth - width - 8))}px`
-    node.style.top = `${Math.max(8, Math.min(top, view.innerHeight - height - 8))}px`
-  }
-
-  const closeComposer = () => {
-    if (!open?.node) {
-      return
-    }
-
-    open.node.remove()
-    open = null
-    doc.getSelection?.()?.removeAllRanges?.()
-  }
-
-  const setReason = () => {
-    if (!open) {
-      return
-    }
-
-    const reason = submitBlockReason({
-      kind: open.kind,
-      text: open.text,
-      ranges: open.ranges,
-      dirty: open.dirty,
-      dirtyLabel: open.dirtyLabel
-    })
-
-    open.reasonNode.textContent = reason ?? ''
-    open.send.disabled = Boolean(reason)
-  }
-
-  const renderComposer = () => {
-    if (!open) {
-      return
-    }
-
-    const { node, ranges } = open
-
-    open.quoteNode.textContent = quotePreview(ranges[0]?.text ?? '')
-    open.rangeList.replaceChildren(
-      ...ranges.map((range, index) =>
-        requestEl(
-          doc,
-          'div',
-          { class: 'sr-q-chip' },
-          requestEl(doc, 'span', {
-            text: `${
-              Number.isInteger(range.start) && Number.isInteger(range.end)
-                ? range.start === range.end
-                  ? `line ${range.start}`
-                  : `lines ${range.start}-${range.end}`
-                : 'selection'
-            }: ${range.text.split('\n')[0].slice(0, 60)}`
-          }),
-          ranges.length > 1
-            ? requestEl(
-                doc,
-                'button',
-                {
-                  type: 'button',
-                  'aria-label': `Remove quote ${index + 1}`,
-                  text: '×',
-                  onClick: () => {
-                    open.ranges = open.ranges.filter((_, i) => i !== index)
-                    renderComposer()
-                    setReason()
-                  }
-                }
-              )
-            : null
-        )
-      )
-    )
-    open.rangeList.style.display = ranges.length > 1 ? 'flex' : 'none'
-    setReason()
-  }
-
-  const startComposer = kind => {
-    const found = pending
-
-    if (!found) {
-      return
-    }
-
-    closeComposer()
-    hideBar()
-
-    const surface = found
-    const dirty = Boolean(found.editor && isDirty($libEditor.get()))
-    const dirtyLabel = dirty ? found.file : ''
-
-    const root = requestEl(doc, 'div', {
-      role: 'dialog',
-      'aria-label': kind === 'annotate' ? 'Annotate change' : 'Request change',
-      [REQUEST_UI_ATTR]: 'composer'
-    })
-
-    const head = requestEl(
-      doc,
-      'div',
-      { class: 'sr-q-head' },
-      requestEl(doc, 'span', { class: 'sr-q-file', text: found.file }),
-      requestEl(doc, 'span', {
-        class: 'sr-q-state',
-        text: dirty ? 'Unsaved edits' : `${found.profile || 'profile'} · ${found.subsystem || 'file'}`
-      })
-    )
-
-    const quoteNode = requestEl(doc, 'div', { class: 'sr-q-quote' })
-    const rangeList = requestEl(doc, 'div', { class: 'sr-q-ranges' })
-
-    const input = requestEl(doc, 'textarea', {
-      class: 'sr-q-input',
-      rows: 2,
-      'aria-label': kind === 'annotate' ? 'Note for the agent' : 'What should change',
-      placeholder: kind === 'annotate' ? 'Add a note on this selection' : 'Describe the change you want'
-    })
-    const summary = requestEl(doc, 'input', {
-      class: 'sr-q-summary',
-      type: 'text',
-      'aria-label': 'Summary (optional)',
-      placeholder: 'Summary (optional)'
-    })
-    const reasonNode = requestEl(doc, 'div', { class: 'sr-q-reason', role: 'alert' })
-    const send = requestEl(doc, 'button', { type: 'button', class: 'sr-q-send', text: kind === 'annotate' ? 'Add note' : 'Send change', disabled: true })
-    const cancel = requestEl(doc, 'button', { type: 'button', text: 'Cancel' })
-    const hint = requestEl(doc, 'span', { class: 'sr-q-hint', text: 'Ctrl/⌘ + Enter to send · Esc to close' })
-
-    const inputEvents = () => {
-      input.addEventListener('input', () => {
-        open.text = input.value
-        setReason()
-      })
-      summary.addEventListener('input', () => {
-        open.summary = summary.value
-      })
-      input.addEventListener('keydown', event => {
-        if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
-          event.preventDefault()
-          void sendBlock()
-        }
-        if (event.key === 'Escape') {
-          event.preventDefault()
-          event.stopPropagation()
-          closeComposer()
-        }
-      })
-    }
-
-    cancel.addEventListener('mousedown', event => event.preventDefault())
-    cancel.addEventListener('click', event => {
-      event.stopPropagation()
-      closeComposer()
-    })
-    send.addEventListener('mousedown', event => event.preventDefault())
-    send.addEventListener('click', event => {
-      event.stopPropagation()
-      void sendBlock()
-    })
-
-    root.append(
-      head,
-      quoteNode,
-      rangeList,
-      input,
-      summary,
-      reasonNode,
-      requestEl(doc, 'div', { class: 'sr-q-foot' }, hint, cancel, send)
-    )
-    doc.body.append(root)
-
-    const span = lineSpan([{ start: found.start, end: found.end, text: found.text }])
-    const ranges = addRange([], span ? { start: span.start, end: span.end, text: found.text } : { start: null, end: null, text: found.text })
-
-    open = {
-      kind,
-      file: found.file,
-      profile: found.profile,
-      subsystem: found.subsystem,
-      key: found.key,
-      blockId: found.blockId,
-      ranges,
-      dirty,
-      dirtyLabel,
-      text: '',
-      summary: '',
-      rect: found.rect,
-      node: root,
-      quoteNode,
-      rangeList,
-      input,
-      send,
-      reasonNode
-    }
-
-    inputEvents()
-    renderComposer()
-    placeComposer()
-    input.focus()
-  }
-
-  /** Send the attached quotes as ONE handoff block. A selection made while the composer is open
-   *  joins the attached quotes instead of replacing them. */
-  const attachSelection = found => {
-    if (!open) {
-      return
-    }
-
-    const span = lineSpan([{ start: found.start, end: found.end, text: found.text }])
-
-    open.ranges = addRange(
-      open.ranges,
-      span ? { start: span.start, end: span.end, text: found.text } : { start: null, end: null, text: found.text }
-    )
-    renderComposer()
-    placeComposer()
-  }
-
-  const sendBlock = async () => {
-    if (!open) {
-      return
-    }
-
-    const reason = submitBlockReason({
-      kind: open.kind,
-      text: open.text,
-      ranges: open.ranges,
-      dirty: open.dirty,
-      dirtyLabel: open.dirtyLabel
-    })
-
-    if (reason) {
-      setReason()
-
-      return
-    }
-
-    const block = handoffText({
-      kind: open.kind,
-      file: open.file,
-      profile: open.profile,
-      summary: open.summary,
-      ranges: open.ranges,
-      text: open.text
-    })
-
-    let sent = false
-    let sentError = ''
-
-    try {
-      const result = await host.composer?.submit?.(null, block)
-
-      sent = Boolean(result)
-    } catch (error) {
-      sent = false
-      sentError = String(error?.message ?? error ?? '')
-    }
-
-    if (!sent) {
-      // No chat surface took it: leave the text in the composer draft so the user can send it,
-      // and keep this composer open with what they typed.
-      try {
-        await host.composer?.setDraft?.(null, block)
-
-        sentError = sentError || 'No chat is open. The request is in the composer draft.'
-      } catch {
-        sentError = sentError || 'Could not reach a chat. Copy the text and try again.'
-      }
-    }
-
-    try {
-      await ctx.rest('/requests', {
-        body: {
-          kind: open.kind,
-          profile: open.profile,
-          subsystem: open.subsystem,
-          key: open.key,
-          file: open.file,
-          block_id: open.blockId,
-          ranges: open.ranges,
-          text: open.text,
-          summary: open.summary,
-          sent: sent || Boolean(sentError && sent),
-          sent_error: sent ? '' : sentError
-        },
-        method: 'POST'
-      })
-    } catch {
-      // The block already went to the chat; the stored record is what the review page shows.
-    }
-
-    queryClient?.invalidateQueries?.({ queryKey: [ID, 'requests'] })
-    closeComposer()
-  }
+  const later = () => (ctx.setTimeout ? ctx.setTimeout(refresh, 0) : view.setTimeout(refresh, 0))
 
   // -- wiring -----------------------------------------------------------------------------------
-
-  const later = () => ctx.setTimeout?.(refresh, 0) ?? view.setTimeout(refresh, 0)
 
   ctx.addEventListener(doc, 'keyup', event => {
     if (!inUi(event.target) && (event.shiftKey || event.key === 'Shift')) {
@@ -5308,44 +5761,49 @@ export function createRequestUi(ctx) {
   })
   ctx.addEventListener(view, 'resize', () => {
     hideBar()
-    placeComposer()
+    applyGeometry()
   })
   ctx.addEventListener(view, 'blur', hideBar)
-
-  // A selection made while the composer is open becomes another attached quote in the same file.
-  const onSelectionChange = () => {
-    if (!open) {
-      return
-    }
-
-    const found = readSelection()
-
-    if (!found || found.file !== open.file) {
-      return
-    }
-
-    attachSelection(found)
-    doc.getSelection?.()?.removeAllRanges?.()
-  }
 
   ctx.addEventListener(doc, 'mouseup', event => {
     if (inUi(event.target)) {
       return
     }
 
-    if (open) {
-      onSelectionChange()
-    } else {
-      later()
-    }
+    syncCurrent()
+    later()
+    renderPanel()
   })
+
+  // A file switch on the page (selecting a file, Back, mode switch) re-renders the panel for the new
+  // current file and clears the applied group of the file just left.
+  const observer = typeof view.MutationObserver === 'function' ? new view.MutationObserver(() => {
+    const before = currentKey
+
+    syncCurrent()
+
+    if (before !== currentKey) {
+      renderPanel()
+    }
+  }) : null
+
+  observer?.observe(doc.body, {
+    attributeFilter: [NOTE_FILE_ATTR, NOTE_EDITOR_ATTR, 'data-review-key', 'data-review-profile'],
+    attributes: true,
+    subtree: true
+  })
+
+  syncCurrent()
+  renderPanel()
 
   return {
     dispose() {
       disposed = true
-      closeComposer()
-      bar.remove()
-      style.remove?.()
+      observer?.disconnect?.()
+      panel.remove?.()
+      tab.remove?.()
+      bar.remove?.()
+      styleNode.remove?.()
     }
   }
 }
@@ -5357,15 +5815,6 @@ Object.assign(en, EXPAND_EN)
 Object.assign(en, LIB_EN)
 Object.assign(en, PAGE_EN)
 
-export const REQUEST_EN = {
-  reqDismiss: 'Dismiss',
-  reqDismissError: 'Could not dismiss the request',
-  reqKindAnnotate: 'note',
-  reqKindChange: 'change request',
-  reqNotSent: 'not sent',
-  reqSection: n => `Requests you sent (${n})`
-}
-Object.assign(en, REQUEST_EN)
 
 export default {
   id: ID,
@@ -5383,13 +5832,13 @@ export default {
     loadListSettings(ctx)
     startWatcher(ctx)
 
-    // The selection-driven change-request bar and composer: one instance for the whole plugin,
+    // The annotation bar, the Notes panel and the Apply pass: one instance for the whole plugin,
     // listening on the document, gone when the plugin is disposed.
     if (typeof ctx.document !== 'undefined' || typeof globalThis.document !== 'undefined') {
-      const requestUi = createRequestUi(ctx)
+      const annotateUi = createAnnotateUi(ctx)
 
-      if (requestUi) {
-        ctx.onDispose(() => requestUi.dispose())
+      if (annotateUi) {
+        ctx.onDispose(() => annotateUi.dispose())
       }
     }
 
