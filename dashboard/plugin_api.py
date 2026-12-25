@@ -200,6 +200,7 @@ def _memory_sections(record: dict[str, Any]) -> list[dict[str, str]]:
     from tools.memory_tool import destructive_ops, load_on_disk_store
     from tools.memory_tool_store import MemoryStore
     payload = record.get("payload") if isinstance(record.get("payload"), dict) else {}
+    ops = _ops(payload)
     target = payload.get("target", "memory")
     label = _memory_label(target)
     working = list(load_on_disk_store()._entries_for(target))
@@ -210,7 +211,7 @@ def _memory_sections(record: dict[str, Any]) -> list[dict[str, str]]:
     def note(title: str, text: str) -> None:
         sections.append({"title": title, "kind": "diff", "text": text})
 
-    for i, op in enumerate(_ops(payload), start=1):
+    for i, op in enumerate(ops, start=1):
         act = op.get("action", "")
         content = op.get("content") or op.get("new_text") or ""
         title = f"{verbs.get(act, act + ' in')} {label}"
@@ -220,7 +221,8 @@ def _memory_sections(record: dict[str, Any]) -> list[dict[str, str]]:
             break
         already = act == "add" and content in working
         error, previous, _cls, patched = MemoryStore._apply_batch_op(
-            working, act, content, op.get("old_text") or "", f"op {i}", op.get("matched_entry"))
+            working, act, content, op.get("old_text") or "", f"op {i}", op.get("matched_entry"),
+            singleton=len(ops) == 1)
         if error:
             note(title, f"(would fail: {error})")
             break
@@ -546,7 +548,8 @@ def _memory_blocks(entry: dict[str, Any]) -> tuple[Optional[list[str]], list[dic
             blocks.append(block)
             continue
         working = list(entries)
-        error, *_ = MemoryStore._apply_batch_op(working, action, content, old_text, "op", op.get("matched_entry"))
+        error, *_ = MemoryStore._apply_batch_op(
+            working, action, content, old_text, "op", op.get("matched_entry"), singleton=True)
         new = ENTRY_DELIMITER.join(working).split("\n") if working else []
         i1, i2, removed, added = _change(cur, new)
         block.update(range=(i1, i2), removed=removed, added=added)
@@ -1099,7 +1102,8 @@ def _edit_limit(subsystem: str, entry: dict[str, Any], op: dict[str, Any], field
         if action == "add" and content in entries:
             return None
         working = list(entries)
-        error, *_ = MemoryStore._apply_batch_op(working, action, content, old, "op", op.get("matched_entry"))
+        error, *_ = MemoryStore._apply_batch_op(
+            working, action, content, old, "op", op.get("matched_entry"), singleton=True)
         if error:
             return None
         total = len(ENTRY_DELIMITER.join(working))

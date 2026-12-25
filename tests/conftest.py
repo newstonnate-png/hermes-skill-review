@@ -26,6 +26,7 @@ def root(tmp_path, monkeypatch):
         d.mkdir(parents=True)
         (d / "config.yaml").write_text("skills:\n  write_approval: true\nmemory:\n  write_approval: true\n")
     monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))  # ntpath.expanduser reads this before HOME
     monkeypatch.setenv("HERMES_HOME", str(root))
     monkeypatch.delenv("HERMES_DATA_DIR_SUFFIX", raising=False)
     live = Path(os.path.expanduser("~")).resolve()
