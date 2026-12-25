@@ -1496,7 +1496,14 @@ export function FileDetailView({ file, data, loading, error, prior, busy, confir
         onRejectAll: onAskRejectAll,
         t
       }),
-      jsx('div', { style: STYLES.detailScroll, children: body }),
+      jsx('div', {
+        'data-review-file': shownFile?.file ?? file?.file ?? '',
+        'data-review-profile': shownFile?.profile ?? file?.profile ?? '',
+        'data-review-subsystem': shownFile?.subsystem ?? file?.subsystem ?? '',
+        'data-review-key': shownFile?.key ?? file?.key ?? '',
+        style: STYLES.detailScroll,
+        children: body
+      }),
       jsx(ConfirmDialog, {
         confirmLabel: t('rejectAll'),
         description: t('rejectAllBody', blockList.length, shownFile.file),
@@ -1977,6 +1984,113 @@ function useFiles() {
   })
 }
 
+export const requestsKey = profile => [ID, 'requests', profile]
+
+function useRequests() {
+  const profile = useValue(host.state.profile)
+
+  return useQuery({
+    queryFn: () => CTX.rest('/requests'),
+    queryKey: requestsKey(profile),
+    refetchInterval: POLL_MS,
+    refetchIntervalInBackground: true
+  })
+}
+
+/** One sent change request as the list shows it: the file and line span, the kind, the text. */
+export function RequestRow({ request, onDismiss, t }) {
+  const span = lineSpan(request?.ranges ?? [])
+  const where = request?.file
+    ? span
+      ? span.start === span.end
+        ? `${request.file}:${span.start}`
+        : `${request.file}:${span.start}-${span.end}`
+      : request.file
+    : ''
+  const text = String(request?.text ?? '').trim()
+  const shown = text.length > 160 ? `${text.slice(0, 157)}…` : text
+
+  return jsxs('div', {
+    'data-request': request?.id ?? '',
+    style: REQUEST_LIST_STYLES.row,
+    children: [
+      jsxs('div', {
+        style: STYLES.listMeta,
+        children: [
+          jsx(Badge, { size: 'xs', variant: 'muted', children: t(request?.kind === 'annotate' ? 'reqKindAnnotate' : 'reqKindChange') }),
+          jsx('span', { style: REQUEST_LIST_STYLES.file, children: where }),
+          request?.profile
+            ? jsx(Badge, { size: 'xs', variant: 'outline', children: request.profile })
+            : null,
+          request?.sent === false
+            ? jsx(Badge, { size: 'xs', variant: 'warn', children: t('reqNotSent') })
+            : null
+        ]
+      }),
+      shown ? jsx('div', { style: REQUEST_LIST_STYLES.text, children: shown }) : null,
+      request?.sent === false && request?.sent_error
+        ? jsx('div', { style: STYLES.muted, children: request.sent_error })
+        : null,
+      jsxs('div', {
+        style: STYLES.actions,
+        children: jsx(Button, {
+          'aria-label': t('reqDismiss'),
+          onClick: () => onDismiss?.(request),
+          size: 'xs',
+          style: STYLES.button,
+          type: 'button',
+          variant: 'ghost',
+          children: t('reqDismiss')
+        })
+      })
+    ]
+  })
+}
+
+export const REQUEST_LIST_STYLES = {
+  section: { borderTop: '1px solid var(--ui-stroke-secondary)', display: 'flex', flexDirection: 'column', minWidth: 0 },
+  head: { alignItems: 'center', color: 'var(--ui-text-tertiary)', display: 'flex', fontSize: '0.7rem', fontWeight: 600, gap: '0.35rem', padding: `0.45rem ${PAD} 0` },
+  row: {
+    borderBottom: '1px solid var(--ui-stroke-tertiary)',
+    display: 'flex',
+    flexDirection: 'column',
+    gap: '0.2rem',
+    minWidth: 0,
+    padding: `0.45rem ${PAD}`
+  },
+  file: { fontFamily: mono, fontSize: '0.72rem', minWidth: 0, overflowWrap: 'anywhere' },
+  text: { color: 'var(--ui-text-secondary)', fontSize: '0.75rem', minWidth: 0, overflowWrap: 'anywhere' }
+}
+
+/** The requests waiting to be sent, or that no chat took yet: the selection bar files one here. */
+export function RequestList({ requests = [], onDismiss, t }) {
+  if (!requests.length) {
+    return null
+  }
+
+  return jsxs('div', {
+    'data-requests': requests.length,
+    style: REQUEST_LIST_STYLES.section,
+    children: [
+      jsx('div', { style: REQUEST_LIST_STYLES.head, children: t('reqSection', requests.length) }),
+      ...requests.map(request => jsx(RequestRow, { onDismiss, request, t }, request.id))
+    ]
+  })
+}
+
+export async function dismissRequest({ request, queryClient, rest, t }) {
+  try {
+    await rest(`/requests/${encodeURIComponent(request.id)}`, { method: 'DELETE' })
+    queryClient?.invalidateQueries?.({ queryKey: [ID, 'requests'] })
+
+    return true
+  } catch (error) {
+    host.notifyError?.(error, t('reqDismissError'))
+
+    return false
+  }
+}
+
 /** Files the list shows: the profile selection, then the kind filter, then the sort order. Both
  *  panes use it (the detail needs the shown order to pick the next file). */
 function useVisibleFiles() {
@@ -2007,6 +2121,8 @@ export function FilesListPane() {
   const t = usePluginI18n(ID)
   const v = useVisibleFiles()
   const selection = useValue($selection)
+  const queryClient = useQueryClient()
+  const requests = useRequests()
   useValue($opened)
   // Gates are not part of /files; /pending (the status chip's query) still reports them.
   const gateOn = (usePending().data?.profiles ?? []).some(p => Object.values(p.gates ?? {}).some(Boolean))
@@ -2060,7 +2176,21 @@ export function FilesListPane() {
 
   return jsxs('div', {
     style: STYLES.paneRoot,
-    children: [bar, jsx('div', { style: STYLES.listScroll, children: body })]
+    children: [
+      bar,
+      jsx('div', {
+        style: STYLES.listScroll,
+        children: [
+          jsx(RequestList, {
+            onDismiss: request =>
+              dismissRequest({ queryClient, request, rest: (path, opts) => CTX.rest(path, opts), t }),
+            requests: requests.data?.items ?? [],
+            t
+          }),
+          body
+        ]
+      })
+    ]
   })
 }
 
@@ -3059,6 +3189,10 @@ export function LibraryEditorView({ meta, session, loading = false, error = null
           jsx(Textarea, {
             'aria-invalid': Boolean(session.error),
             'aria-label': t('libEditorLabel', name),
+            'data-review-editor': name,
+            'data-review-profile': profile,
+            'data-review-subsystem': file?.kind === 'memory' ? 'memory' : 'skills',
+            'data-review-key': session?.key ?? '',
             onChange: event => {
               if (wrap && box) {
                 measure(event.target.value)
@@ -4327,12 +4461,911 @@ const en = {
   showEveryKind: 'Show all kinds'
 }
 
+// ---------------------------------------------------------------------------------------------
+// Selection-driven change requests. Select text in a Pending diff block or in the Library editor
+// and a small bar appears at the selection with Request change and Annotate change. Either one
+// opens a floating composer holding the quoted text; every further selection joins it as another
+// attached quote, and Send emits ONE consolidated block for the agent. One record per send is also
+// stored by the backend (GET/POST /requests, DELETE /requests/{id}).
+// The bar and the composer are this plugin's own elements on <body>, placed in viewport
+// coordinates, the way a disk plugin reaches the page without an app portal. The bar, the composer
+// and the change-request helpers stay free of app selectors: they read only the surfaces this
+// plugin renders ([data-review-file], [data-review-editor]).
+// ---------------------------------------------------------------------------------------------
+
+export const REQUEST_KINDS = ['change', 'annotate']
+
+const REQUEST_FILE_ATTR = 'data-review-file'
+const REQUEST_EDITOR_ATTR = 'data-review-editor'
+const REQUEST_UI_ATTR = 'data-review-request'
+const REQUEST_STYLE_ID = 'skill-review-request-style'
+const REQUEST_TEXT_MAX = 32000
+const REQUEST_QUOTE_MAX = 8000
+const REQUEST_RANGES_MAX = 40
+const REQUEST_PREVIEW_LINES = 3
+const REQUEST_BAR_Z = 2147483000
+
+/** Where the user's selection sits inside the file text. Returns 1-based inclusive line numbers for
+ *  the match of `selected` in `text`, or null when the selection is empty or absent from the file.
+ *  A single trailing newline on the selection is ignored, and a single CR is ignored inside CRLF. */
+export function quoteRange(text, selected) {
+  const raw = typeof text === 'string' ? text : ''
+  let want = typeof selected === 'string' ? selected : ''
+
+  if (!want || !want.trim() || !raw) {
+    return null
+  }
+
+  // Match the way the file is written: CRLF collapsed for the search only.
+  const haystack = raw.replace(/\r\n/g, '\n')
+  let needle = want.replace(/\r\n/g, '\n')
+
+  if (needle.endsWith('\n')) {
+    needle = needle.slice(0, -1)
+  }
+
+  if (!needle.trim()) {
+    return null
+  }
+
+  let at = haystack.indexOf(needle)
+
+  if (at < 0) {
+    const loose = needle.trim()
+
+    at = loose ? haystack.indexOf(loose) : -1
+
+    if (at >= 0) {
+      needle = loose
+    }
+  }
+
+  if (at < 0) {
+    return null
+  }
+
+  const last = at + needle.length - 1
+  const start = haystack.slice(0, at).split('\n').length
+  const end = haystack.slice(0, last + 1).split('\n').length
+
+  return { start, end }
+}
+
+/** The quote as the composer shows it: at most `maxLines` lines, then a '+N more lines' line. */
+export function quotePreview(text, maxLines = REQUEST_PREVIEW_LINES) {
+  const raw = typeof text === 'string' ? text.replace(/\r\n/g, '\n') : ''
+
+  if (!raw.trim()) {
+    return ''
+  }
+
+  const all = raw.split('\n')
+  const keep = Math.max(1, Number.isFinite(maxLines) ? Math.floor(maxLines) : REQUEST_PREVIEW_LINES)
+
+  if (all.length <= keep) {
+    return all.join('\n')
+  }
+
+  const more = all.length - keep
+
+  return [...all.slice(0, keep), `+${more} more lines`].join('\n')
+}
+
+const sameRange = (a, b) =>
+  Boolean(a && b) && a.start === b.start && a.end === b.end && String(a.text ?? '') === String(b.text ?? '')
+
+/** Append a range unless an identical one is already attached. Never mutates `list`. */
+export function addRange(list, range) {
+  const out = Array.isArray(list) ? list.slice() : []
+
+  if (!range || out.some(existing => sameRange(existing, range))) {
+    return out
+  }
+
+  out.push(range)
+
+  return out
+}
+
+/** Smallest single span covering every complete range, or null when none has both ends. A range
+ *  with a missing start or end is skipped whole, so a half-pinned quote cannot widen the span. */
+export function lineSpan(ranges) {
+  const list = (Array.isArray(ranges) ? ranges : []).filter(
+    r => Number.isInteger(r?.start) && Number.isInteger(r?.end)
+  )
+
+  if (!list.length) {
+    return null
+  }
+
+  return { start: Math.min(...list.map(r => r.start)), end: Math.max(...list.map(r => r.end)) }
+}
+
+const rangeHeader = range => {
+  if (!Number.isInteger(range?.start) || !Number.isInteger(range?.end)) {
+    return '> selection'
+  }
+
+  return range.start === range.end ? `> ${range.start}` : `> lines ${range.start}-${range.end}`
+}
+
+/** The one consolidated block the agent receives: heading, profile, optional summary, each quoted
+ *  range, then the instruction (a change request) or the note (an annotation). */
+export function handoffText({ kind = 'change', file, profile, summary, ranges, text } = {}) {
+  const label = kind === 'annotate' ? 'Note on' : 'Change request for'
+  const lines = [file ? `${label} ${file}` : kind === 'annotate' ? 'Note' : 'Change request']
+
+  if (profile) {
+    lines.push(`Profile: ${profile}`)
+  }
+
+  if (summary && String(summary).trim()) {
+    lines.push(`Summary: ${String(summary).trim()}`)
+  }
+
+  for (const range of Array.isArray(ranges) ? ranges : []) {
+    if (!range || !String(range.text ?? '').trim()) {
+      continue
+    }
+
+    lines.push('', rangeHeader(range))
+
+    for (const line of String(range.text).replace(/\r\n/g, '\n').split('\n')) {
+      lines.push(`> ${line}`)
+    }
+  }
+
+  lines.push('', kind === 'annotate' ? 'Note:' : 'Instruction:')
+
+  const body = String(text ?? '').trim()
+
+  if (body) {
+    lines.push(body)
+  }
+
+  return lines.join('\n')
+}
+
+/** Why a submission may not go out, or null when it may. The Library editor refuses while its file
+ *  has unsaved text: the agent works on the file as it is on disk. */
+export function submitBlockReason({ kind, text, ranges, dirty = false, dirtyLabel = '' } = {}) {
+  if (!REQUEST_KINDS.includes(kind)) {
+    return 'Choose Request change or Annotate change first.'
+  }
+
+  if (!Array.isArray(ranges) || !ranges.length) {
+    return 'Select some text first, so the agent knows what this is about.'
+  }
+
+  if (!String(text ?? '').trim()) {
+    return kind === 'annotate' ? 'Add the note for the agent.' : 'Say what the change should be.'
+  }
+
+  if (dirty) {
+    return dirtyLabel
+      ? `Save ${dirtyLabel} first so the agent sees your edits.`
+      : 'Save the file first so the agent sees your edits.'
+  }
+
+  return null
+}
+
+const clipQuote = text => {
+  const raw = typeof text === 'string' ? text : ''
+
+  return raw.length > REQUEST_QUOTE_MAX ? raw.slice(0, REQUEST_QUOTE_MAX) : raw
+}
+
+const requestEl = (doc, tag, attrs = {}, ...children) => {
+  const node = doc.createElement(tag)
+
+  for (const [key, value] of Object.entries(attrs)) {
+    if (value === undefined || value === null || value === false) {
+      continue
+    }
+
+    if (key === 'text') {
+      node.textContent = value
+    } else {
+      node.setAttribute(key, value === true ? '' : String(value))
+    }
+  }
+
+  for (const child of children.flat()) {
+    if (child !== null && child !== undefined && child !== false) {
+      node.append(child)
+    }
+  }
+
+  return node
+}
+
+const REQUEST_STYLE = `
+[data-review-request]{position:fixed;z-index:${REQUEST_BAR_Z};box-sizing:border-box;font:inherit;-webkit-font-smoothing:antialiased}
+[data-review-request="bar"]{display:flex;align-items:center;gap:2px;height:34px;padding:0 4px;max-width:calc(100vw - 16px);border-radius:9999px;border:1px solid var(--ui-stroke-secondary);background:var(--ui-bg-elevated);color:var(--ui-text-secondary);box-shadow:0 8px 28px var(--ui-shadow-color, currentColor);font-size:12.5px;font-weight:500;line-height:1;white-space:nowrap;user-select:none;-webkit-user-select:none}
+[data-review-request] button{border:0;background:transparent;color:inherit;font:inherit;cursor:pointer;border-radius:8px;padding:6px 9px;display:inline-flex;align-items:center;gap:5px}
+[data-review-request] button:hover{background:var(--ui-bg-tertiary);color:var(--ui-text-primary)}
+[data-review-request] button:focus-visible{outline:2px solid var(--ui-accent);outline-offset:1px}
+[data-review-request="composer"]{display:flex;flex-direction:column;gap:.5rem;width:420px;max-width:calc(100vw - 16px);padding:.65rem .7rem;border-radius:12px;border:1px solid var(--ui-stroke-secondary);background:var(--ui-bg-elevated);color:var(--ui-text-primary);box-shadow:0 12px 40px var(--ui-shadow-color, currentColor);font-size:13px;line-height:1.45}
+[data-review-request] .sr-q-head{display:flex;align-items:center;gap:.4rem;flex-wrap:wrap;font-size:.75rem;color:var(--ui-text-tertiary)}
+[data-review-request] .sr-q-file{font-weight:600;color:var(--ui-text-primary);min-width:0;overflow-wrap:anywhere}
+[data-review-request] .sr-q-state{margin-left:auto}
+[data-review-request] .sr-q-quote{white-space:pre-wrap;overflow-wrap:anywhere;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.75rem;line-height:1.5;color:var(--ui-text-secondary);background:var(--ui-editor-surface-background);border:1px solid var(--ui-stroke-tertiary);border-radius:6px;padding:.4rem .5rem;max-height:5.5rem;overflow:auto}
+[data-review-request] .sr-q-ranges{display:flex;flex-direction:column;gap:.2rem}
+[data-review-request] .sr-q-chip{display:flex;align-items:center;gap:.35rem;font-size:.7rem;color:var(--ui-text-secondary);min-width:0}
+[data-review-request] .sr-q-chip span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+[data-review-request] .sr-q-chip button{margin-left:auto;padding:2px 6px;color:var(--ui-text-tertiary)}
+[data-review-request] textarea.sr-q-input{width:100%;box-sizing:border-box;resize:none;min-height:2.6rem;max-height:12rem;padding:.45rem .55rem;border-radius:8px;border:1px solid var(--ui-stroke-secondary);background:transparent;color:var(--ui-text-primary);font:inherit;line-height:1.45;outline:none}
+[data-review-request] textarea.sr-q-input:focus{border-color:var(--ui-accent)}
+[data-review-request] input.sr-q-summary{width:100%;box-sizing:border-box;padding:.35rem .55rem;border-radius:8px;border:1px solid var(--ui-stroke-tertiary);background:transparent;color:var(--ui-text-primary);font:inherit;font-size:.75rem;outline:none}
+[data-review-request] .sr-q-reason{font-size:.75rem;color:var(--ui-red, var(--ui-diff-remove-foreground));overflow-wrap:anywhere}
+[data-review-request] .sr-q-foot{display:flex;align-items:center;gap:.4rem;justify-content:flex-end;flex-wrap:wrap}
+[data-review-request] .sr-q-hint{margin-right:auto;font-size:.7rem;color:var(--ui-text-tertiary)}
+[data-review-request] .sr-q-send{border:1px solid var(--ui-accent);background:var(--ui-accent);color:var(--ui-bg-primary)}
+[data-review-request] .sr-q-send:hover{opacity:.94}
+[data-review-request] .sr-q-send[disabled]{opacity:.5;cursor:default;filter:none}
+`
+
+/** The selection bar, the composer and the handoff. One instance per page: it listens on the
+ *  document, reads a native text selection inside this plugin's own surfaces, and places the bar
+ *  and the composer in viewport coordinates so a scroll container can never clip them. */
+export function createRequestUi(ctx) {
+  const doc = ctx?.document ?? globalThis.document
+  const view = doc?.defaultView ?? globalThis
+
+  if (!doc || !doc.body) {
+    return null
+  }
+
+  const style = requestEl(doc, 'style', { id: REQUEST_STYLE_ID })
+
+  style.textContent = REQUEST_STYLE
+
+  if (!doc.getElementById(REQUEST_STYLE_ID)) {
+    doc.head.append(style)
+  }
+
+  const bar = requestEl(doc, 'div', { role: 'toolbar', 'aria-label': 'Change request actions', [REQUEST_UI_ATTR]: 'bar' })
+
+  bar.style.display = 'none'
+  doc.body.append(bar)
+
+  let pending = null // { text, start, end, rect, file, profile, subsystem, key, blockId }
+  let open = null // { kind, file, profile, subsystem, key, blockId, ranges, dirty, text, summary, node }
+  let seen = null
+  let disposed = false
+
+  const nodeOf = target => (target?.nodeType === 1 ? target : target?.parentElement ?? null)
+  const inUi = target => Boolean(nodeOf(target)?.closest?.(`[${REQUEST_UI_ATTR}]`))
+
+  /** The review surface a selection sits inside: its file and profile, plus the pending block when
+   *  the selection is inside one. Null outside the surfaces this plugin renders. */
+  const surfaceOf = target => {
+    const el = nodeOf(target)?.closest?.(`[${REQUEST_FILE_ATTR}], [${REQUEST_EDITOR_ATTR}]`)
+
+    if (!el) {
+      return null
+    }
+
+    const attr = name => el.getAttribute(name) || ''
+    const block = nodeOf(target)?.closest?.('[data-block]')
+
+    return {
+      el,
+      editor: !el.hasAttribute(REQUEST_FILE_ATTR),
+      file: attr(el.hasAttribute(REQUEST_FILE_ATTR) ? REQUEST_FILE_ATTR : REQUEST_EDITOR_ATTR),
+      profile: attr('data-review-profile'),
+      subsystem: attr('data-review-subsystem'),
+      key: attr('data-review-key'),
+      blockId: block?.getAttribute('data-block') || null
+    }
+  }
+
+  /** The text of the file a surface shows: the Library editor's text when the selection is in the
+   *  editor, else the current lines of the pending diff (context plus removed lines, in order). */
+  const fileText = surface => {
+    if (surface.editor) {
+      return $libEditor.get()?.text ?? ''
+    }
+
+    const diff = queryClient?.getQueryData?.(diffKey(surface))
+
+    if (!diff || diff.status !== 'ok') {
+      return ''
+    }
+
+    const lines = []
+
+    for (const segment of diff.segments ?? []) {
+      if (segment.type === 'context') {
+        for (const line of segment.lines ?? []) {
+          lines[line.no - 1] = line.text
+        }
+      } else if (segment.type === 'block') {
+        for (const line of segment.block?.removed ?? []) {
+          lines[line.no - 1] = line.text
+        }
+      }
+    }
+
+    return lines.join('\n')
+  }
+
+  /** A selection made inside the Library editor's textarea. A textarea keeps its own selection in
+   *  selectionStart/selectionEnd, not in window.getSelection(), so it is read here. */
+  const editorSelection = () => {
+    const active = doc.activeElement
+
+    if (!active || active.tagName !== 'TEXTAREA' || !active.hasAttribute(REQUEST_EDITOR_ATTR)) {
+      return null
+    }
+
+    const start = active.selectionStart ?? 0
+    const end = active.selectionEnd ?? 0
+
+    if (end <= start) {
+      return null
+    }
+
+    const text = String(active.value ?? '').slice(start, end)
+
+    if (!text.trim() || text.length > REQUEST_QUOTE_MAX) {
+      return null
+    }
+
+    const surface = surfaceOf(active)
+
+    if (!surface) {
+      return null
+    }
+
+    // Where the caret ends inside the box, for the bar to sit at. Without layout (tests) fall back
+    // to the box's own rectangle.
+    const box = typeof active.getBoundingClientRect === 'function'
+      ? active.getBoundingClientRect()
+      : { bottom: 0, height: 0, left: 0, right: 0, top: 0, width: 0 }
+
+    const span = quoteRange(String(active.value ?? ''), text) ?? { start: null, end: null }
+
+    return { ...surface, text: clipQuote(text), rect: box, range: null, start: span.start, end: span.end }
+  }
+
+  const readSelection = () => {
+    const fromEditor = editorSelection()
+
+    if (fromEditor) {
+      return fromEditor
+    }
+
+    const selection = doc.getSelection?.()
+
+    if (!selection || selection.isCollapsed || !selection.rangeCount) {
+      return null
+    }
+
+    const text = selection.toString()
+
+    if (!text.trim() || text.length > REQUEST_QUOTE_MAX) {
+      return null
+    }
+
+    const anchor = nodeOf(selection.anchorNode)
+    const focus = nodeOf(selection.focusNode)
+
+    // A selection with an end inside an input or this plugin's own composer is not a quote.
+    if (!anchor || !focus || anchor.closest?.('input, textarea') || focus.closest?.('input, textarea')) {
+      return null
+    }
+
+    const surface = surfaceOf(anchor)
+
+    // One file only: both ends of the selection sit in the same review surface.
+    if (!surface || !surface.el.contains(focus)) {
+      return null
+    }
+
+    const range = selection.getRangeAt(0).cloneRange()
+    const rects = typeof range.getClientRects === 'function'
+      ? Array.from(range.getClientRects()).filter(r => r.width || r.height)
+      : []
+    const box = typeof range.getBoundingClientRect === 'function' ? range.getBoundingClientRect() : rects[0]
+
+    if (!box || (!box.width && !box.height)) {
+      return null
+    }
+
+    const span = quoteRange(fileText(surface), text) ?? { start: null, end: null }
+
+    return { ...surface, text: clipQuote(text), rect: box, range, start: span.start, end: span.end }
+  }
+
+  const hideBar = () => {
+    if (!pending) {
+      return
+    }
+
+    pending = null
+    bar.style.display = 'none'
+  }
+
+  const placeBar = () => {
+    if (!pending) {
+      return
+    }
+
+    bar.style.display = 'flex'
+
+    const width = bar.offsetWidth || 210
+    const height = bar.offsetHeight || 34
+    const box = pending.rect
+    let top = box.top - height - 8
+
+    if (top < 8) {
+      top = box.bottom + 8
+    }
+
+    bar.style.left = `${Math.max(8, Math.min(box.left + box.width / 2 - width / 2, view.innerWidth - width - 8))}px`
+    bar.style.top = `${Math.max(8, Math.min(top, view.innerHeight - height - 8))}px`
+  }
+
+  const buildBar = () => {
+    const action = (label, kind) => {
+      const button = requestEl(doc, 'button', { type: 'button', 'aria-label': label, text: label })
+
+      // A mouse-down on a button would collapse the selection the bar is about.
+      button.addEventListener('mousedown', event => event.preventDefault())
+      button.addEventListener('click', event => {
+        event.stopPropagation()
+        startComposer(kind)
+      })
+
+      return button
+    }
+
+    bar.replaceChildren(action('Request change', 'change'), action('Annotate change', 'annotate'))
+  }
+
+  const refresh = () => {
+    if (disposed || open) {
+      return
+    }
+
+    const found = readSelection()
+
+    if (!found) {
+      hideBar()
+
+      return
+    }
+
+    if (!pending && seen && sameRange({ start: seen.start, end: seen.end }, found) && seen.text === found.text) {
+      return
+    }
+
+    pending = found
+    seen = { start: found.start, end: found.end, text: found.text }
+    buildBar()
+    placeBar()
+  }
+
+  const placeComposer = () => {
+    if (!open) {
+      return
+    }
+
+    const node = open.node
+    const width = Math.min(420, view.innerWidth - 16)
+    const rect = open.rect
+
+    node.style.width = `${width}px`
+
+    const height = node.offsetHeight || 240
+    const below = view.innerHeight - rect.bottom - 8
+    const top = below > height + 8 ? rect.bottom + 8 : Math.max(8, rect.top - height - 8)
+
+    node.style.left = `${Math.max(8, Math.min(rect.left, view.innerWidth - width - 8))}px`
+    node.style.top = `${Math.max(8, Math.min(top, view.innerHeight - height - 8))}px`
+  }
+
+  const closeComposer = () => {
+    if (!open?.node) {
+      return
+    }
+
+    open.node.remove()
+    open = null
+    doc.getSelection?.()?.removeAllRanges?.()
+  }
+
+  const setReason = () => {
+    if (!open) {
+      return
+    }
+
+    const reason = submitBlockReason({
+      kind: open.kind,
+      text: open.text,
+      ranges: open.ranges,
+      dirty: open.dirty,
+      dirtyLabel: open.dirtyLabel
+    })
+
+    open.reasonNode.textContent = reason ?? ''
+    open.send.disabled = Boolean(reason)
+  }
+
+  const renderComposer = () => {
+    if (!open) {
+      return
+    }
+
+    const { node, ranges } = open
+
+    open.quoteNode.textContent = quotePreview(ranges[0]?.text ?? '')
+    open.rangeList.replaceChildren(
+      ...ranges.map((range, index) =>
+        requestEl(
+          doc,
+          'div',
+          { class: 'sr-q-chip' },
+          requestEl(doc, 'span', {
+            text: `${
+              Number.isInteger(range.start) && Number.isInteger(range.end)
+                ? range.start === range.end
+                  ? `line ${range.start}`
+                  : `lines ${range.start}-${range.end}`
+                : 'selection'
+            }: ${range.text.split('\n')[0].slice(0, 60)}`
+          }),
+          ranges.length > 1
+            ? requestEl(
+                doc,
+                'button',
+                {
+                  type: 'button',
+                  'aria-label': `Remove quote ${index + 1}`,
+                  text: '×',
+                  onClick: () => {
+                    open.ranges = open.ranges.filter((_, i) => i !== index)
+                    renderComposer()
+                    setReason()
+                  }
+                }
+              )
+            : null
+        )
+      )
+    )
+    open.rangeList.style.display = ranges.length > 1 ? 'flex' : 'none'
+    setReason()
+  }
+
+  const startComposer = kind => {
+    const found = pending
+
+    if (!found) {
+      return
+    }
+
+    closeComposer()
+    hideBar()
+
+    const surface = found
+    const dirty = Boolean(found.editor && isDirty($libEditor.get()))
+    const dirtyLabel = dirty ? found.file : ''
+
+    const root = requestEl(doc, 'div', {
+      role: 'dialog',
+      'aria-label': kind === 'annotate' ? 'Annotate change' : 'Request change',
+      [REQUEST_UI_ATTR]: 'composer'
+    })
+
+    const head = requestEl(
+      doc,
+      'div',
+      { class: 'sr-q-head' },
+      requestEl(doc, 'span', { class: 'sr-q-file', text: found.file }),
+      requestEl(doc, 'span', {
+        class: 'sr-q-state',
+        text: dirty ? 'Unsaved edits' : `${found.profile || 'profile'} · ${found.subsystem || 'file'}`
+      })
+    )
+
+    const quoteNode = requestEl(doc, 'div', { class: 'sr-q-quote' })
+    const rangeList = requestEl(doc, 'div', { class: 'sr-q-ranges' })
+
+    const input = requestEl(doc, 'textarea', {
+      class: 'sr-q-input',
+      rows: 2,
+      'aria-label': kind === 'annotate' ? 'Note for the agent' : 'What should change',
+      placeholder: kind === 'annotate' ? 'Add a note on this selection' : 'Describe the change you want'
+    })
+    const summary = requestEl(doc, 'input', {
+      class: 'sr-q-summary',
+      type: 'text',
+      'aria-label': 'Summary (optional)',
+      placeholder: 'Summary (optional)'
+    })
+    const reasonNode = requestEl(doc, 'div', { class: 'sr-q-reason', role: 'alert' })
+    const send = requestEl(doc, 'button', { type: 'button', class: 'sr-q-send', text: kind === 'annotate' ? 'Add note' : 'Send change', disabled: true })
+    const cancel = requestEl(doc, 'button', { type: 'button', text: 'Cancel' })
+    const hint = requestEl(doc, 'span', { class: 'sr-q-hint', text: 'Ctrl/⌘ + Enter to send · Esc to close' })
+
+    const inputEvents = () => {
+      input.addEventListener('input', () => {
+        open.text = input.value
+        setReason()
+      })
+      summary.addEventListener('input', () => {
+        open.summary = summary.value
+      })
+      input.addEventListener('keydown', event => {
+        if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
+          event.preventDefault()
+          void sendBlock()
+        }
+        if (event.key === 'Escape') {
+          event.preventDefault()
+          event.stopPropagation()
+          closeComposer()
+        }
+      })
+    }
+
+    cancel.addEventListener('mousedown', event => event.preventDefault())
+    cancel.addEventListener('click', event => {
+      event.stopPropagation()
+      closeComposer()
+    })
+    send.addEventListener('mousedown', event => event.preventDefault())
+    send.addEventListener('click', event => {
+      event.stopPropagation()
+      void sendBlock()
+    })
+
+    root.append(
+      head,
+      quoteNode,
+      rangeList,
+      input,
+      summary,
+      reasonNode,
+      requestEl(doc, 'div', { class: 'sr-q-foot' }, hint, cancel, send)
+    )
+    doc.body.append(root)
+
+    const span = lineSpan([{ start: found.start, end: found.end, text: found.text }])
+    const ranges = addRange([], span ? { start: span.start, end: span.end, text: found.text } : { start: null, end: null, text: found.text })
+
+    open = {
+      kind,
+      file: found.file,
+      profile: found.profile,
+      subsystem: found.subsystem,
+      key: found.key,
+      blockId: found.blockId,
+      ranges,
+      dirty,
+      dirtyLabel,
+      text: '',
+      summary: '',
+      rect: found.rect,
+      node: root,
+      quoteNode,
+      rangeList,
+      input,
+      send,
+      reasonNode
+    }
+
+    inputEvents()
+    renderComposer()
+    placeComposer()
+    input.focus()
+  }
+
+  /** Send the attached quotes as ONE handoff block. A selection made while the composer is open
+   *  joins the attached quotes instead of replacing them. */
+  const attachSelection = found => {
+    if (!open) {
+      return
+    }
+
+    const span = lineSpan([{ start: found.start, end: found.end, text: found.text }])
+
+    open.ranges = addRange(
+      open.ranges,
+      span ? { start: span.start, end: span.end, text: found.text } : { start: null, end: null, text: found.text }
+    )
+    renderComposer()
+    placeComposer()
+  }
+
+  const sendBlock = async () => {
+    if (!open) {
+      return
+    }
+
+    const reason = submitBlockReason({
+      kind: open.kind,
+      text: open.text,
+      ranges: open.ranges,
+      dirty: open.dirty,
+      dirtyLabel: open.dirtyLabel
+    })
+
+    if (reason) {
+      setReason()
+
+      return
+    }
+
+    const block = handoffText({
+      kind: open.kind,
+      file: open.file,
+      profile: open.profile,
+      summary: open.summary,
+      ranges: open.ranges,
+      text: open.text
+    })
+
+    let sent = false
+    let sentError = ''
+
+    try {
+      const result = await host.composer?.submit?.(null, block)
+
+      sent = Boolean(result)
+    } catch (error) {
+      sent = false
+      sentError = String(error?.message ?? error ?? '')
+    }
+
+    if (!sent) {
+      // No chat surface took it: leave the text in the composer draft so the user can send it,
+      // and keep this composer open with what they typed.
+      try {
+        await host.composer?.setDraft?.(null, block)
+
+        sentError = sentError || 'No chat is open. The request is in the composer draft.'
+      } catch {
+        sentError = sentError || 'Could not reach a chat. Copy the text and try again.'
+      }
+    }
+
+    try {
+      await ctx.rest('/requests', {
+        body: {
+          kind: open.kind,
+          profile: open.profile,
+          subsystem: open.subsystem,
+          key: open.key,
+          file: open.file,
+          block_id: open.blockId,
+          ranges: open.ranges,
+          text: open.text,
+          summary: open.summary,
+          sent: sent || Boolean(sentError && sent),
+          sent_error: sent ? '' : sentError
+        },
+        method: 'POST'
+      })
+    } catch {
+      // The block already went to the chat; the stored record is what the review page shows.
+    }
+
+    queryClient?.invalidateQueries?.({ queryKey: [ID, 'requests'] })
+    closeComposer()
+  }
+
+  // -- wiring -----------------------------------------------------------------------------------
+
+  const later = () => ctx.setTimeout?.(refresh, 0) ?? view.setTimeout(refresh, 0)
+
+  ctx.addEventListener(doc, 'keyup', event => {
+    if (!inUi(event.target) && (event.shiftKey || event.key === 'Shift')) {
+      later()
+    }
+  })
+  ctx.addEventListener(
+    doc,
+    'mousedown',
+    event => {
+      if (!inUi(event.target)) {
+        hideBar()
+      }
+    },
+    true
+  )
+  ctx.addEventListener(
+    doc,
+    'keydown',
+    event => {
+      if (event.key !== 'Escape' || !pending) {
+        return
+      }
+
+      event.preventDefault()
+      event.stopPropagation()
+      hideBar()
+    },
+    true
+  )
+  ctx.addEventListener(
+    doc,
+    'scroll',
+    event => {
+      if (!inUi(event.target)) {
+        hideBar()
+      }
+    },
+    true
+  )
+  ctx.addEventListener(doc, 'selectionchange', () => {
+    if (doc.getSelection?.()?.isCollapsed) {
+      seen = null
+    }
+  })
+  ctx.addEventListener(view, 'resize', () => {
+    hideBar()
+    placeComposer()
+  })
+  ctx.addEventListener(view, 'blur', hideBar)
+
+  // A selection made while the composer is open becomes another attached quote in the same file.
+  const onSelectionChange = () => {
+    if (!open) {
+      return
+    }
+
+    const found = readSelection()
+
+    if (!found || found.file !== open.file) {
+      return
+    }
+
+    attachSelection(found)
+    doc.getSelection?.()?.removeAllRanges?.()
+  }
+
+  ctx.addEventListener(doc, 'mouseup', event => {
+    if (inUi(event.target)) {
+      return
+    }
+
+    if (open) {
+      onSelectionChange()
+    } else {
+      later()
+    }
+  })
+
+  return {
+    dispose() {
+      disposed = true
+      closeComposer()
+      bar.remove()
+      style.remove?.()
+    }
+  }
+}
+
 messages.en = en
 Object.assign(en, NOTIFY_EN, LIST_EN, EDIT_EN, SETTINGS_EN)
 Object.assign(en, REMOVE_EN)
 Object.assign(en, EXPAND_EN)
 Object.assign(en, LIB_EN)
 Object.assign(en, PAGE_EN)
+
+export const REQUEST_EN = {
+  reqDismiss: 'Dismiss',
+  reqDismissError: 'Could not dismiss the request',
+  reqKindAnnotate: 'note',
+  reqKindChange: 'change request',
+  reqNotSent: 'not sent',
+  reqSection: n => `Requests you sent (${n})`
+}
+Object.assign(en, REQUEST_EN)
 
 export default {
   id: ID,
@@ -4349,6 +5382,16 @@ export default {
     loadNotifySettings(ctx)
     loadListSettings(ctx)
     startWatcher(ctx)
+
+    // The selection-driven change-request bar and composer: one instance for the whole plugin,
+    // listening on the document, gone when the plugin is disposed.
+    if (typeof ctx.document !== 'undefined' || typeof globalThis.document !== 'undefined') {
+      const requestUi = createRequestUi(ctx)
+
+      if (requestUi) {
+        ctx.onDispose(() => requestUi.dispose())
+      }
+    }
 
     // Settings > Plugins > Skill Review. `?.`: older hosts have no settings pages; the gear then shows
     // the settings inside the list.
