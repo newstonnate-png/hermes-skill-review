@@ -569,6 +569,25 @@ def _entry_line(entries: list[str], entry: str, delimiter: str) -> tuple[int, in
     return start, start + len(entry.split("\n"))
 
 
+def _planned_skill_dirs() -> dict[str, Path]:
+    """Skills a pending ``create`` will make: name -> the folder Hermes resolves for it.
+
+    A create is staged before any of it is on disk, so a supporting file staged in the same batch
+    (or a later record) belongs to a skill that exists in the queue, not to one that is gone."""
+    from tools import write_approval as wa
+    from tools import skill_manager_tool as smt
+    out: dict[str, Path] = {}
+    for record in wa.list_pending(SKILLS):
+        payload = record.get("payload") if isinstance(record.get("payload"), dict) else {}
+        for op in _ops(payload):
+            if op.get("action") != "create":
+                continue
+            name = op.get("name") or payload.get("name") or ""
+            if name and name not in out:
+                out[name] = smt._resolve_skill_dir(name, op.get("category"))
+    return out
+
+
 def _skill_blocks(entry: dict[str, Any]) -> tuple[Optional[list[str]], list[dict[str, Any]]]:
     from tools import write_approval as wa
     from tools import skill_manager_tool as smt
@@ -577,11 +596,13 @@ def _skill_blocks(entry: dict[str, Any]) -> tuple[Optional[list[str]], list[dict
     name_error = smt._validate_name(Path(name).name) if name else "missing skill name"
     if not name_error:
         found = smt._find_skill(name)
-    if found:
+    planned = None if (name_error or found) else _planned_skill_dirs().get(name)
+    location = Path(found["path"]) if found else planned
+    if location is not None:
         if rel == "SKILL.md":
-            target = Path(found["path"]) / "SKILL.md"
+            target = location / "SKILL.md"
         else:
-            target, err = smt._resolve_supporting_file(Path(found["path"]), rel)
+            target, err = smt._resolve_supporting_file(location, rel)
             path_error = (err or {}).get("error") if err else None
         if target is not None and not path_error and target.is_file():
             current = target.read_text(encoding="utf-8-sig")
@@ -595,7 +616,8 @@ def _skill_blocks(entry: dict[str, Any]) -> tuple[Optional[list[str]], list[dict
         block = _block_base(SKILLS, record, index, op, gist)
         whole = action in _WHOLE_FILE_SKILL_ACTIONS or (action == "patch" and bool(op.get("content")))
         block.update(range=(0, len(cur)), whole=whole, anchor=None)
-        new, stale = _skill_after(op, action, name_error, found, path_error, current, rel, smt, wa)
+        new, stale = _skill_after(op, action, name_error, found, path_error, current, rel, smt, wa,
+                                  planned=planned is not None)
         if stale:
             block.update(stale=stale)
             blocks.append(block)
@@ -611,15 +633,16 @@ def _skill_blocks(entry: dict[str, Any]) -> tuple[Optional[list[str]], list[dict
     return (cur if current is not None else None), blocks
 
 
-def _skill_after(op, action, name_error, found, path_error, current, rel, smt, wa):
-    """``(text after this op alone, None)`` or ``(None, stale reason)``; None text means removal."""
+def _skill_after(op, action, name_error, found, path_error, current, rel, smt, wa, planned=False):
+    """``(text after this op alone, None)`` or ``(None, stale reason)``; None text means removal.
+    ``planned`` marks a skill a pending create makes: it is not on disk yet, but it is not gone."""
     if name_error:
         return None, name_error
     if action == "create":
         if found:
             return None, "A skill with this name already exists."
         return op.get("content") or "", _content_errors(smt, op.get("content") or "", "SKILL.md")
-    if not found:
+    if not found and not planned:
         return None, "The skill no longer exists."
     if path_error:
         return None, path_error
@@ -765,9 +788,11 @@ def _memory_state() -> str:
 
 
 def _skills_state() -> str:
-    """Every SKILL.md Hermes's skill lookup can see. The walk skips Hermes's excluded folders (as the
-    lookup does) and, like ``Path.rglob`` on Python 3.13+, does not descend into symlinked folders, so
-    below a root only a SKILL.md that is itself a symlink can point elsewhere; its target is recorded."""
+    """Every SKILL.md Hermes's skill lookup can see, plus the skills a pending create will make (so
+    accepting or rejecting a create re-evaluates the files staged for the new skill). The walk skips
+    Hermes's excluded folders (as the lookup does) and, like ``Path.rglob`` on Python 3.13+, does not
+    descend into symlinked folders, so below a root only a SKILL.md that is itself a symlink can point
+    elsewhere; its target is recorded."""
     from agent.skill_utils import EXCLUDED_SKILL_DIRS, get_all_skills_dirs
     parts: list[Any] = []
     for root in get_all_skills_dirs():
@@ -780,6 +805,7 @@ def _skills_state() -> str:
                 path = os.path.join(folder, "SKILL.md")
                 parts.append([path, os.readlink(path) if os.path.islink(path) else None])
                 parts.append(_file_bytes(path))
+    parts.append(["planned", sorted((name, str(folder)) for name, folder in _planned_skill_dirs().items())])
     return _digest(*parts)
 
 
